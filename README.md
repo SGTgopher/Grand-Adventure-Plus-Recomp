@@ -36,7 +36,7 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 
 ### Full-size Anime Colors
 
-The Anime Colors that come with the program are as sharp as the original game. The *One Piece Grand Adventure Texture Mod* by Remote_Performer2021, which they are based on, has larger pictures. It is not included here. If you have downloaded it, press **Add full-size mod...** on the Play tab and choose the file (`.rar`) or its unpacked folder. That adds **Anime Colors, sharp** to the Textures list. It works with every build, and Grand Adventure+ keeps its own Smoker.
+The Anime Colors that come with the program are as sharp as the original game. The [*One Piece Grand Adventure Texture Mod*](https://www.reddit.com/r/OnePiece/comments/1jkc79t/one_piece_grand_adventure_texture_color_mod/) by Remote_Performer2021, which they are based on, has larger pictures. It is not included here. Download it from the [release post](https://www.reddit.com/r/OnePiece/comments/1jkc79t/one_piece_grand_adventure_texture_color_mod/), then press **Add full-size mod...** on the Play tab and choose the file (`.rar`) or its unpacked folder. That adds **Anime Colors, sharp** to the Textures list. It works with every build, and Grand Adventure+ keeps its own Smoker.
 
 ### GameCube adapter
 
@@ -60,4 +60,4 @@ Unofficial fan project, not affiliated with or endorsed by Bandai Namco, Shueish
 
 ## Credits
 
-SGT gopher. Anime Colors textures by Remote_Performer2021.
+SGT gopher. Anime Colors textures by Remote_Performer2021 ([release post](https://www.reddit.com/r/OnePiece/comments/1jkc79t/one_piece_grand_adventure_texture_color_mod/)).
