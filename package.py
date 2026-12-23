@@ -11,7 +11,7 @@ import gamesetup, library
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', *gamesetup.SOURCES, *gamesetup.HEADERS, 'run.sh', 'gamesetup.py', 'library.py', 'games_ui.py', 'look.py', 'gui_art.py', 'memcard.py',
-         'launcher.py', 'gcadapter.py', 'speaker.py', 'Play.bat', 'README.md', 'TECHNICAL.md',
+         'launcher.py', 'gcadapter.py', 'speaker.py', 'sharp.py', 'Play.bat', 'README.md', 'TECHNICAL.md',
          'build_exe.py', 'GA_Recomp.ico', 'GA_Game.ico']
 
 

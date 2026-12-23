@@ -137,8 +137,9 @@ option writes into its ISO, after the texture mod by Remote_Performer2021. Made 
 `RECOLOUR_STOCK=1` with the stock game adds those Grand Adventure+ has its own look for (Smoker). Nothing to reinstall.
 
 `TEXTURES=<folder>[,<folder>]` draws replacement pictures in place of the game's textures: PNG files named the way Dolphin
-names custom textures (`texpack.h`). The launcher does not use it; it is there for full-size packs of your own.
-Three
+names custom textures (`texpack.h`). The launcher uses it together with
+`RECOLOUR` for "Anime Colors, sharp": `sharp.py` copies the pictures from the player's own download of the mod to `sharp_textures`,
+also under the names Grand Adventure+ has for some, with Smoker's in `stock_only`. They are never shipped. Three
 threads unpack the pictures (about 500 MB of memory at first, handed to the graphics card as they are used).
 
 ## Edges

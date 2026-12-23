@@ -9,7 +9,7 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 - Plays the stock game, Grand Adventure+ 0.163.0 and the Saving Ace edition 0.163.1, chosen from a drop-down
 - Full screen in widescreen or 4:3, or a window, at your monitor's resolution, with edge smoothing
 - Optional generated in-between frames above 60 a second
-- **Textures**: the game's own, or **Anime Colors**, colours based on the texture mod by Remote_Performer2021, applied to the textures from your own disc at their original size
+- **Textures**: the game's own, or **Anime Colors**, colours based on the texture mod by Remote_Performer2021, applied to the textures from your own disc at their original size. If you have downloaded that mod, the launcher can add it for the full-size pictures (see below)
 - Japanese or English voices and a choice of opening movie (Grand Adventure+)
 - Keyboard, XInput gamepads, and the GameCube controller adapter with rumble
 - Save files you can import from Dolphin (`.raw` cards or a single `.gci`); one save works in every build
@@ -33,6 +33,12 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 1. Download `GA_Plus_Recomp.zip` from the [releases](../../releases/latest) and unzip it into a folder with a plain name, such as `C:\Games\GA+ Recomp`.
 2. Run `GA+ Recomp.exe`. On the **Games/Saves** tab, choose your discs and press **Install**. This takes several minutes for each game. Windows may warn about the exe because it isn't code-signed.
 3. On the **Play** tab, choose the build and settings, then press **Play**. The discs aren't needed any more.
+
+### Full-size Anime Colors
+
+The Anime Colors that come with the program are as sharp as the original game. The *One Piece Grand Adventure Texture Mod* by Remote_Performer2021, which they are based on, has larger pictures. It is not included here. If you have downloaded it, press **Add full-size mod...** on the Play tab and choose the file (`.rar`) or its unpacked folder. That adds **Anime Colors, sharp** to the Textures list. It works with every build, and Grand Adventure+ keeps its own Smoker.
+
+### GameCube adapter
 
 For the GameCube adapter, install the WinUSB driver the way Dolphin's guide describes (Zadig), and close Dolphin first.
 

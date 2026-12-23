@@ -3,11 +3,12 @@ The game is a Windows program of its own (builds/<id>/boot.exe; without the MinG
 see run.sh) with its own window; this program starts it, stops it, plays its sound and forwards gamepads to it."""
 import ctypes, json, os, queue, runpy, shlex, subprocess, sys, threading, traceback
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import gamesetup
 import library
 import look
+import sharp
 from games_ui import Games
 from gcadapter import Adapter
 from speaker import Speaker
@@ -26,6 +27,8 @@ OWN_CAPS = {'30': 30, '60': 60}
 CAPS = {**OWN_CAPS, 'Match the monitor': 0, **{str(n): n for n in (75, 90, 100, 120, 144, 165, 240)}}
 # recoloured textures, made from the player's own game: file of differences in textures/ (diffs.h)
 TEXTURES = {'Stock': '', 'Anime Colors (by Remote_Performer2021)': 'anime_colors.bin'}
+SHARP = 'Anime Colors, sharp (by Remote_Performer2021)'     # the same, with the pictures of his mod where it has them (sharp.py)
+TEXTURES[SHARP] = 'anime_colors.bin'
 # GameCube button, XInput pad, keyboard
 CONTROLS = [('A', 'A', 'J'), ('B', 'X', 'K'), ('X', 'B', 'L'), ('Y', 'Y', 'I'), ('Z', 'RB', 'H'), ('L / R', 'LT / RT', 'U / O'),
             ('Start', 'Start', 'Enter'), ('Control stick', 'Left stick', 'W A S D'), ('C-stick', 'Right stick', '-'),
@@ -103,7 +106,7 @@ class App:
                 ('screen', 'Display', SCREENS, 1), ('res', 'Internal resolution', RESOLUTIONS, 0), ('win', 'Window size', WINDOWS, 1),
                 ('fps', 'Frame rate cap', CAPS, 2), ('aa', 'Edge smoothing', SMOOTH, 0), ('textures', 'Textures', TEXTURES, 0), ('sound', 'Sound', ('On', 'Off'), 0)]):
             row += key in ('fps', 'aa', 'textures', 'sound')            # below the checkbox
-            names = list(choices)
+            names = [n for n in choices if n != SHARP or sharp.have()]
             v = tk.StringVar(value=saved.get(key) if saved.get(key) in names else names[default])
             text = ttk.Label(f, text=label)
             text.grid(row=row + 1, column=0, sticky='w', pady=3)
@@ -111,6 +114,10 @@ class App:
             box.grid(row=row + 1, column=1, sticky='w', padx=8)
             box.bind('<<ComboboxSelected>>', lambda e: self.save())
             self.vars[key] = v
+            if key == 'textures':
+                self.texturebox = box
+                self.addbutton = ttk.Button(f, text='Add full-size mod...', command=self.add_menu)
+                self.addbutton.grid(row=row + 1, column=2, sticky='w')
             if key == 'fps':
                 self.capwidgets = text, self.cap_menu(f, v, box)
         self.vars['generate'] = tk.BooleanVar(value=saved.get('generate') is True)      # off until ticked
@@ -129,6 +136,25 @@ class App:
             self.say('Choose your discs on the Games/Saves tab and press Install. Grand Adventure is needed, the others add to it.')
             self.window.show('games')
         self.tick()
+
+    def add_menu(self):
+        """the texture mod itself: the file as downloaded, or its folder"""
+        menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(label='Choose the downloaded file (.rar, .zip)...', command=lambda: self.add_sharp(filedialog.askopenfilename(
+            parent=self.root, title="Remote_Performer2021's One Piece Grand Adventure Texture Mod",
+            filetypes=[('Archives', '*.rar *.zip *.7z'), ('All files', '*.*')])))
+        menu.add_command(label='Choose the unpacked folder...', command=lambda: self.add_sharp(filedialog.askdirectory(
+            parent=self.root, title="Remote_Performer2021's One Piece Grand Adventure Texture Mod", mustexist=True)))
+        menu.tk_popup(self.addbutton.winfo_rootx(), self.addbutton.winfo_rooty() + self.addbutton.winfo_height())
+
+    def add_sharp(self, source):
+        def then():
+            self.texturebox['values'] = list(TEXTURES)
+            self.vars['textures'].set(SHARP)
+            self.save()
+
+        if source:
+            self.busy_with(lambda: sharp.add(source, self.lines.put), 'Adding...', then)
 
     def controller_page(self, f):
         """what is plugged in, and which button is which"""
@@ -222,7 +248,9 @@ class App:
             if os.path.isfile(os.path.join(HERE, file)):
                 env['RECOLOUR'] = file
                 env['RECOLOUR_STOCK'] = int(self.games.vars['build'].get() == 'stock')      # Grand Adventure+ keeps its own look for some
-            else:
+            if s['textures'] == SHARP and sharp.have():
+                env['TEXTURES'] = sharp.folders(self.games.vars['build'].get() == 'stock')
+            if 'RECOLOUR' not in env:
                 self.say(f'The file {file} is missing: playing with the stock textures.')
         user32 = ctypes.windll.user32
         if s['screen'].startswith('Full screen'):

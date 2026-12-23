@@ -1,7 +1,9 @@
 /* Replacement textures ("Textures" in the launcher): a folder of PNG pictures named the way Dolphin names custom textures,
    tex1_<w>x<h>_<hash of the texture data>[_<hash of the palette part it uses>]_<format>.png, used in place of the game's texture
    with that data.  Environment TEXTURES=<folder>[,<folder>...].  Threads of their own unpack the pictures from the start on, the ones
-   the game asks for first; until one is ready the game's own texture is drawn.  Included by gpu.c only. */
+   the game asks for first; until one is ready the game's own texture is drawn.  Where a picture is see-through but the game's texture
+   is solid, the game's own shows (upscaling left such pixels), and in the rectangle of a name ending in .keep<x>-<y>-<w>-<h>.png (texels).
+   Included by gpu.c only. */
 #include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -16,6 +18,8 @@ typedef struct {
     int state;                     /* 0 waiting, 1 being unpacked, 2 ready in px, 3 in GL, -1 unusable */
     int pw, ph;
     uint8_t* px;                   /* RGBA */
+    uint8_t* under;                /* the game's own solid texture, w x h RGBA, until the picture is in GL */
+    int keep[4];                   /* x, y, w, h where that stays visible */
     unsigned id;                   /* GL texture */
 } Pic;
 static Pic* pics;
@@ -250,7 +254,12 @@ static void pics_folder(const char* folder) {
         const char* next = strchr(s, '_');
         if (next) { p.pal = strtoull(s, 0, 16); s = next + 1; }
         used = 0;
-        if (sscanf(s, "%d%n", &p.fmt, &used) != 1 || strcmp(s + used, ".png")) continue;
+        if (sscanf(s, "%d%n", &p.fmt, &used) != 1) continue;
+        s += used;
+        used = 0;
+        if (sscanf(s, ".keep%d-%d-%d-%d%n", &p.keep[0], &p.keep[1], &p.keep[2], &p.keep[3], &used) == 4) s += used;
+        else memset(p.keep, 0, sizeof p.keep);
+        if (strcmp(s, ".png")) continue;
         if (npics == room) pics = realloc(pics, (room = room ? room * 2 : 1024) * sizeof *pics);
         p.path = malloc(strlen(folder) + strlen(e->d_name) + 2);
         sprintf(p.path, "%s/%s", folder, e->d_name);
@@ -270,6 +279,44 @@ static void pics_open(const char* folders) {
         pthread_t t;
         if (!pthread_create(&t, 0, pic_thread, 0)) pthread_detach(t);
     }
+}
+
+/* remember the game's texture for a picture that is not in GL yet, if it is solid */
+static void pic_under(Pic* p, const uint32_t* game) {
+    if (p->id || p->under) return;
+    size_t n = (size_t)p->w * p->h;
+    for (size_t i = 0; i < n; i++) if (game[i] >> 24 != 255) return;
+    if ((p->under = malloc(n * 4))) memcpy(p->under, game, n * 4);
+}
+
+/* put it below the picture, enlarged */
+static void pic_blend(Pic* p) {
+    const uint8_t* g = p->under;
+    float sx = (float)p->w / p->pw, sy = (float)p->h / p->ph;
+    for (int y = 0; g && y < p->ph; y++) {
+        float v = (y + .5f) * sy, gy = fmaxf(v - .5f, 0);
+        int y0 = gy, y1 = y0 + 1 < p->h ? y0 + 1 : y0;
+        for (int x = 0; x < p->pw; x++) {
+            uint8_t* o = p->px + 4 * ((size_t)y * p->pw + x);
+            float u = (x + .5f) * sx, a = o[3] / 255.f;
+            if (p->keep[2]) {                    /* one texel of transition around the rectangle */
+                float d = fmaxf(fmaxf(p->keep[0] - u, u - p->keep[0] - p->keep[2]), fmaxf(p->keep[1] - v, v - p->keep[1] - p->keep[3]));
+                a *= fminf(fmaxf(d, 0), 1);
+            }
+            if (a >= 1) continue;
+            float gx = fmaxf(u - .5f, 0);
+            int x0 = gx, x1 = x0 + 1 < p->w ? x0 + 1 : x0;
+            float fx = gx - x0, fy = gy - y0;
+            for (int c = 0; c < 3; c++) {
+                float top = g[4 * (y0 * p->w + x0) + c] * (1 - fx) + g[4 * (y0 * p->w + x1) + c] * fx;
+                float low = g[4 * (y1 * p->w + x0) + c] * (1 - fx) + g[4 * (y1 * p->w + x1) + c] * fx;
+                o[c] = o[c] * a + (top * (1 - fy) + low * fy) * (1 - a) + .5f;
+            }
+            o[3] = 255;
+        }
+    }
+    free(p->under);
+    p->under = 0;
 }
 
 /* the picture for a texture of the game, or -1; tlut = its palette (host order), entry i at tlut[(base + i) & 0x7fff] */

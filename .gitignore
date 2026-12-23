@@ -24,3 +24,5 @@ textures/**/*.png
 launcher.json
 __pycache__/
 *.log
+sharp_textures*/
+unpack_*/

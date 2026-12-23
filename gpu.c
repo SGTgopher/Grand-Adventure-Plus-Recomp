@@ -464,6 +464,7 @@ static GLuint pic_texture(int i) {
     }
     pthread_mutex_unlock(&pic_lock);
     if (!ready) return 0;
+    pic_blend(p);
     p->id = new_texture(p->pw, p->ph, p->px);
     glGenerateMipmap(GL_TEXTURE_2D);
     if (p->id < sizeof mipmapped) mipmapped[p->id] = 1;
@@ -516,6 +517,7 @@ static GLuint texture_for(int m, uint32_t* mode_out, uint32_t* src_out) {
                 }
                 t->hash = hash;
                 t->pic = npics ? pic_find(ram + addr, size, w, h, fmt, tlut_mem, (tl & 1023) * 16) + 1 : 0;
+                if (t->pic) pic_under(&pics[t->pic - 1], pix);
             }
             t->epoch = tex_epoch;
         }
