@@ -24,8 +24,8 @@ SMOOTH = {'4x': 4, 'Off': 0, '2x': 2, '8x': 8}                # samples a pixel 
 # shown (30: every second one); above that the renderer draws in-between ones (interp.h)
 OWN_CAPS = {'30': 30, '60': 60}
 CAPS = {**OWN_CAPS, 'Match the monitor': 0, **{str(n): n for n in (75, 90, 100, 120, 144, 165, 240)}}
-# replacement textures: folder in textures/ (texpack.h)
-TEXTURES = {'Stock': '', 'Anime Colors (by Remote_Performer2021)': 'anime_colors'}
+# recoloured textures, made from the player's own game: file of differences in textures/ (diffs.h)
+TEXTURES = {'Stock': '', 'Anime Colors (by Remote_Performer2021)': 'anime_colors.bin'}
 # GameCube button, XInput pad, keyboard
 CONTROLS = [('A', 'A', 'J'), ('B', 'X', 'K'), ('X', 'B', 'L'), ('Y', 'Y', 'I'), ('Z', 'RB', 'H'), ('L / R', 'LT / RT', 'U / O'),
             ('Start', 'Start', 'Enter'), ('Control stick', 'Left stick', 'W A S D'), ('C-stick', 'Right stick', '-'),
@@ -218,13 +218,12 @@ class App:
         env = {'PLAY': '1', 'SCALE': RESOLUTIONS[s['res']], 'WINDOW': WINDOWS[s['win']], 'AA': SMOOTH[s['aa']], 'FPS': 60 if cap == 30 else cap,
                'SHOW_FPS': 30 if cap == 30 else 60, 'LOGOS': int(s['logos']), 'AUTOLOAD': 1}
         if TEXTURES[s['textures']]:
-            folder = 'textures/' + TEXTURES[s['textures']]
-            if os.path.isdir(os.path.join(HERE, folder)):
-                env['TEXTURES'] = folder
-                if self.games.vars['build'].get() == 'stock' and os.path.isdir(os.path.join(HERE, folder, 'stock_only')):
-                    env['TEXTURES'] += f',{folder}/stock_only'          # Grand Adventure+ keeps its own look for these
+            file = 'textures/' + TEXTURES[s['textures']]
+            if os.path.isfile(os.path.join(HERE, file)):
+                env['RECOLOUR'] = file
+                env['RECOLOUR_STOCK'] = int(self.games.vars['build'].get() == 'stock')      # Grand Adventure+ keeps its own look for some
             else:
-                self.say(f'The folder {folder} is missing: playing with the stock textures.')
+                self.say(f'The file {file} is missing: playing with the stock textures.')
         user32 = ctypes.windll.user32
         if s['screen'].startswith('Full screen'):
             user32.SetProcessDPIAware()                     # real pixels, not scaled ones

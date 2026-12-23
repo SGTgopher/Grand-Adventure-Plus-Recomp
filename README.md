@@ -9,7 +9,7 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 - Plays the stock game, Grand Adventure+ 0.163.0 and the Saving Ace edition 0.163.1, chosen from a drop-down
 - Full screen in widescreen or 4:3, or a window, at your monitor's resolution, with edge smoothing
 - Optional generated in-between frames above 60 a second
-- **Textures**: the game's own, or **Anime Colors**, the colour corrections by Remote_Performer2021
+- **Textures**: the game's own, or **Anime Colors**, colours based on the texture mod by Remote_Performer2021, applied to the textures from your own disc at their original size
 - Japanese or English voices and a choice of opening movie (Grand Adventure+)
 - Keyboard, XInput gamepads, and the GameCube controller adapter with rumble
 - Save files you can import from Dolphin (`.raw` cards or a single `.gci`); one save works in every build
@@ -44,13 +44,13 @@ For the GameCube adapter, install the WinUSB driver the way Dolphin's guide desc
 
 ## Source code
 
-Everything is in this repository except the Anime Colors pictures, the compiler and the patcher program, which are in the release zip. [TECHNICAL.md](TECHNICAL.md) explains how it works. From source: Python 3 with tkinter, MinGW-w64 GCC in `mingw64`, the release zip's `patcher` and `textures` folders beside the program, then `python launcher.py`.
+Everything is in this repository except the compiler and the patcher program, which are in the release zip. [TECHNICAL.md](TECHNICAL.md) explains how it works. From source: Python 3 with tkinter, MinGW-w64 GCC in `mingw64`, the release zip's `patcher` folder beside the program, then `python launcher.py`.
 
 Please don't share the `installed`, `builds`, `frames` or `saves` folders: they hold game data made from your discs.
 
 ## Legal
 
-Unofficial fan project, not affiliated with or endorsed by Bandai Namco, Shueisha, Toei Animation or Nintendo. One Piece and all related characters, names, music and artwork belong to their owners. The Anime Colors pictures are fan-made recolours of the game's textures. The release includes a small part of GCC (GPL 3; see `mingw64/NOTICE.txt`).
+Unofficial fan project, not affiliated with or endorsed by Bandai Namco, Shueisha, Toei Animation or Nintendo. One Piece and all related characters, names, music and artwork belong to their owners. The Anime Colors file holds only differences to the game's textures and is of no use without them. The release includes a small part of GCC (GPL 3; see `mingw64/NOTICE.txt`).
 
 ## Credits
 

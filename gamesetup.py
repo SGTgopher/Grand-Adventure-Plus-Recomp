@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
 DISTRO = 'Ubuntu-24.04'
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SOURCES = ['boot.c', 'hle.c', 'runtime.c', 'audio.c', 'gx.c', 'input.c', 'prof.c', 'exi.c']
-HEADERS = ['ppc.h', 'devices.h', 'runtime.h', 'input.h', 'player_gl.h', 'plat.h', 'interp.h', 'texpack.h', 'xxh64.h', 'helpline.h']
+HEADERS = ['ppc.h', 'devices.h', 'runtime.h', 'input.h', 'player_gl.h', 'plat.h', 'interp.h', 'texpack.h', 'diffs.h', 'xxh64.h', 'helpline.h']
 
 
 def compiler():

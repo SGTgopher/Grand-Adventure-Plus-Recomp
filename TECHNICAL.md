@@ -131,10 +131,14 @@ pace with every vertex part of the way from where the same draw had it the frame
 
 ## Textures
 
-`TEXTURES=<folder>[,<folder>]` (launcher: Textures) draws replacement pictures in place of the game's textures: PNG files named the way Dolphin
-names custom textures (`texpack.h`). "Anime Colors" is `textures/anime_colors`, the colour corrections by Remote_Performer2021
-(`CREDITS.txt` there; made by `Tools/Patcher_source/texture_mod/mktex.py`). Works with every build, nothing to reinstall.
-`stock_only` in it (Smoker) goes with the stock game only: Grand Adventure+ keeps its own Smoker with cigars. Three
+`RECOLOUR=<file>` (launcher: Textures) recolours the game's textures as they are decoded (`diffs.h`). "Anime Colors" is
+`textures/anime_colors.bin`: differences (XOR) to 326 textures of the disc and of both GA+ games, the same result the patcher's Textures
+option writes into its ISO, after the texture mod by Remote_Performer2021. Made by `Tools/Patcher_source/texture_mod/mkrecomp.py`.
+`RECOLOUR_STOCK=1` with the stock game adds those Grand Adventure+ has its own look for (Smoker). Nothing to reinstall.
+
+`TEXTURES=<folder>[,<folder>]` draws replacement pictures in place of the game's textures: PNG files named the way Dolphin
+names custom textures (`texpack.h`). The launcher does not use it; it is there for full-size packs of your own.
+Three
 threads unpack the pictures (about 500 MB of memory at first, handed to the graphics card as they are used).
 
 ## Edges

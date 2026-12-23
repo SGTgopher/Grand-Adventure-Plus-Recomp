@@ -1,0 +1,8 @@
+Anime Colors - colour corrections for One Piece: Grand Adventure
+by Remote_Performer2021
+
+anime_colors.bin holds no pictures. It holds the differences between the game's own textures and versions recoloured after
+Remote_Performer2021's "One Piece Grand Adventure Texture Mod", at the game's own size. GA+ Recomp applies them to the textures
+from your own disc while the game runs. The original texture mod is sharper: it has larger pictures.
+For Grand Adventure+ some were adapted (Mihawk, costumes, Ace). Smoker's are used with the original game only: Grand Adventure+
+has its own Smoker with cigars.

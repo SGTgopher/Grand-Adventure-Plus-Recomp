@@ -7,6 +7,7 @@
 #include "input.h"
 #include "player_gl.h"
 #include "texpack.h"
+#include "diffs.h"
 #include <time.h>
 #include <pthread.h>
 #include <signal.h>
@@ -175,6 +176,7 @@ int gpu_on;
 void gpu_init(void) {
     gpu_on = 1;
     pics_open(getenv("TEXTURES"));
+    diffs_open(getenv("RECOLOUR"));
     int scale = env_int("SCALE", 2, 0, 8);                      /* 0: draw at the window's own resolution */
     show_every = env_int("SHOW_FPS", 60, 30, 60) <= 30 ? 2 : 1;
     int ws = env_int("WINDOW", 1, 1, 3), full = 0;
@@ -496,7 +498,10 @@ static GLuint texture_for(int m, uint32_t* mode_out, uint32_t* src_out) {
                 for (int i = 0; i < (fmt == 8 ? 16 : fmt == 9 ? 256 : 16384); i++)
                     hash = (hash ^ tlut_mem[((tl & 1023) * 16 + i) & 0x7fff]) * 0x100000001b3u;
             if (!t->id || hash != t->hash) {
-                decode(ram + addr, w, h, fmt, tl & 1023, tl >> 10 & 3);
+                int base = (tl & 1023) * 16;
+                const Diff* d = ndiffs ? diff_find(ram + addr, size, w, h, fmt, tlut_mem, base) : 0;
+                decode(d ? diff_apply(d, ram + addr, tlut_mem, base) : ram + addr, w, h, fmt, tl & 1023, tl >> 10 & 3);
+                if (d) diff_apply(d, ram + addr, tlut_mem, base);              /* the palette as it was */
                 if (fmt == 9 && w == 232 && h == 24) {          /* the Widescreen setting's help line? */
                     uint64_t data = 0xcbf29ce484222325u;
                     for (size_t i = 0; i + 8 <= size; i += 8) { memcpy(&v, ram + addr + i, 8); data = (data ^ v) * 0x100000001b3u; }
