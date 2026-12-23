@@ -1,0 +1,8 @@
+Anime Colors - colour correction textures for One Piece: Grand Adventure
+by Remote_Performer2021
+
+These are the pictures of Remote_Performer2021's "One Piece Grand Adventure Texture Mod". For Grand Adventure+ some were
+adapted: pictures for the textures Grand Adventure+ changes itself (Mihawk, costumes, Ace),
+and solid edges where upscaling had left see-through pixels.
+File names are Dolphin's: tex1_<size>_<hash of the game's texture>_<format>.png
+Smoker's pictures (stock_only) are used with the original game only: Grand Adventure+ has its own Smoker with cigars.

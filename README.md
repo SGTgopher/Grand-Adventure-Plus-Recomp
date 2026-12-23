@@ -1,0 +1,57 @@
+# Grand Adventure+ Recomp
+
+A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan mod *[Grand Adventure+](https://github.com/SGTgopher/Grand-Adventure-Plus)*. It is a recompilation, not an emulator: the game program on your own disc is translated to C and compiled into a Windows program on your PC.
+
+**It contains no game files.** You need your own copies of the games. Everything the game needs is made on your PC from your discs.
+
+## What it does
+
+- Plays the stock game, Grand Adventure+ 0.163.0 and the Saving Ace edition 0.163.1, chosen from a drop-down
+- Full screen in widescreen or 4:3, or a window, at your monitor's resolution, with edge smoothing
+- Optional generated in-between frames above 60 a second
+- **Textures**: the game's own, or **Anime Colors**, the colour corrections by Remote_Performer2021
+- Japanese or English voices and a choice of opening movie (Grand Adventure+)
+- Keyboard, XInput gamepads, and the GameCube controller adapter with rumble
+- Save files you can import from Dolphin (`.raw` cards or a single `.gci`); one save works in every build
+
+## What you need
+
+- 64-bit Windows 10 or 11 and a graphics card with OpenGL (developed and tested on a GTX 1080 Ti only)
+- Your own disc images:
+
+| Disc | Adds |
+|---|---|
+| *One Piece: Grand Adventure* (USA) | the stock game; needed for everything else |
+| *One Piece: Grand Battle! Rush* (Japan) | Grand Adventure+ 0.163.0 |
+| *One Piece: Grand Battle! 3* (Japan), with Rush | the Saving Ace edition 0.163.1 |
+| *One Piece: Grand Battle* (USA) | one more opening movie |
+
+- About 15 GB of free disk space while installing; less is kept afterwards
+
+## How to use
+
+1. Download `GA_Plus_Recomp.zip` from the [releases](../../releases/latest) and unzip it into a folder with a plain name, such as `C:\Games\GA+ Recomp`.
+2. Run `GA+ Recomp.exe`. On the **Games/Saves** tab, choose your discs and press **Install**. This takes several minutes for each game. Windows may warn about the exe because it isn't code-signed.
+3. On the **Play** tab, choose the build and settings, then press **Play**. The discs aren't needed any more.
+
+For the GameCube adapter, install the WinUSB driver the way Dolphin's guide describes (Zadig), and close Dolphin first.
+
+## Known limits
+
+- An early version: menus and Versus fights are tested, but nobody has played through every mode yet.
+- Sound has no reverb or 3D delay. Some special graphics effects, such as fog, are missing.
+- Only the discs listed above work, not other regions or versions.
+
+## Source code
+
+Everything is in this repository except the Anime Colors pictures, the compiler and the patcher program, which are in the release zip. [TECHNICAL.md](TECHNICAL.md) explains how it works. From source: Python 3 with tkinter, MinGW-w64 GCC in `mingw64`, the release zip's `patcher` and `textures` folders beside the program, then `python launcher.py`.
+
+Please don't share the `installed`, `builds`, `frames` or `saves` folders: they hold game data made from your discs.
+
+## Legal
+
+Unofficial fan project, not affiliated with or endorsed by Bandai Namco, Shueisha, Toei Animation or Nintendo. One Piece and all related characters, names, music and artwork belong to their owners. The Anime Colors pictures are fan-made recolours of the game's textures. The release includes a small part of GCC (GPL 3; see `mingw64/NOTICE.txt`).
+
+## Credits
+
+SGT gopher. Anime Colors textures by Remote_Performer2021.

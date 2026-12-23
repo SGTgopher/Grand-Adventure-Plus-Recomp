@@ -1,0 +1,10 @@
+OSReport
+OSLoadContext
++fn_801F75E0
++DSPAddTask
++fn_8024F444
+GXDrawDone
+PADRead
+PADControlMotor
++fn_8016CC40
++thunk_FUN_80411aa8

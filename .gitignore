@@ -1,0 +1,26 @@
+# game data made from the player's own discs: never commit these
+installed/
+builds/
+frames/
+saves/
+work/
+out/
+*.iso
+*.gcm
+*.dol
+*.apf
+*.afs
+*.sfd
+*.raw
+*.gci
+*.fifo
+*.ram
+# made or downloaded
+mingw64/
+patcher/
+dist/
+textures/**/*.png
+*.exe
+launcher.json
+__pycache__/
+*.log
