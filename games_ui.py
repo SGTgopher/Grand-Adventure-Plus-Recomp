@@ -14,8 +14,8 @@ BUILDS = {'stock': 'Stock Grand Adventure', 'two': 'Grand Adventure+', 'ace': 'G
 VOICES = {'jp': 'Japanese', 'en': 'English'}
 INTROS = {'gbr': 'Grand Battle Rush', 'gb': 'Grand Battle (4Kids)', 'ga': 'Original Grand Adventure'}
 INTRO_DISC = {'gbr': 'jp', 'gb': 'gb', 'ga': 'en'}
-USES = {'en': 'Needed for every build.', 'jp': 'Adds build 0.164.0, the Japanese voices and the Rush opening.',
-        'gb3': 'Adds Saving Ace 0.164.1 (together with Rush).', 'gb': 'Adds the 4Kids opening.'}
+USES = {'en': 'Needed for every build.', 'jp': 'Adds build 0.165.0, the Japanese voices and the Rush opening.',
+        'gb3': 'Adds Saving Ace 0.165.1 (together with Rush).', 'gb': 'Adds the 4Kids opening.'}
 
 
 class Games:

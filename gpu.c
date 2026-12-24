@@ -2,7 +2,7 @@
    The C/GL counterpart of render.py (same approximations). Vertices are transformed and lit on the CPU; the TEV
    combiner, alpha test, depth and blending run on the graphics card. Window keys feed controller 1.
    Environment: PLAY=1 turns it on, SCALE internal resolution (1-6), SHOW_FPS 60|30, WINDOW window scale (1-3),
-   SHOTS="300,900" also saves those frames to frames/shot_NNNNNN.ppm. */
+   COUNTER frame counter in a corner (1-4), SHOTS="300,900" also saves those frames to frames/shot_NNNNNN.ppm. */
 #include "out/funcs.h"
 #include "input.h"
 #include "player_gl.h"
@@ -36,6 +36,14 @@ static unsigned long wm_delete;
 #endif
 static GLuint front[2];
 static int front_ready = -1, front_shown = -1;    /* waiting to be shown / being shown */
+/* The threads only hand their commands to the driver; the card carries them out later, and in no promised order between threads.
+   So each leaves a fence behind its work on a shared picture, and the card finishes that before the other thread's work on it.
+   Without them a picture could be shown half cleared. */
+static GLsync front_drawn[2], front_free[2];      /* the picture is complete / the screen is done with it; under front_mu */
+#define GL_FENCE 0x9117                           /* GL_SYNC_GPU_COMMANDS_COMPLETE */
+static void after(GLsync* s) {                    /* what follows in this thread runs once *s is reached */
+    if (*s) { glWaitSync(*s, 0, ~0ull); glDeleteSync(*s); *s = 0; }
+}
 static pthread_mutex_t front_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t front_new = PTHREAD_COND_INITIALIZER;
 static void* presenter(void* unused);
@@ -51,10 +59,12 @@ static int fb_w, fb_h, copy_w = 512, wide, dirty = 1;
 static uint64_t ns_gpu;
 static uint64_t now_ns(void);
 size_t gpu_need = 1;
-static GLuint prog, vbo, fbo, fbo_color, fbo_depth, copy_fbo;
+static GLuint vbo, fbo, fbo_color, fbo_depth, copy_fbo;
 static GLuint ms_color, solid_fbo;               /* edge smoothing: drawn with several samples a pixel, solid_fbo gets the average */
 static int samples;
-static GLint u_nstage, u_cin, u_ain, u_cop, u_aop, u_ord, u_kc, u_creg, u_atest, u_alogic, u_tex;
+/* the shader, and the same with depth taken from a texture (which costs the card its early depth test) */
+typedef struct { GLuint id; GLint nstage, cin, ain, cop, aop, ord, kc, creg, atest, alogic, tex, ztex, zw; } Prog;
+static Prog progs[2];
 unsigned long gpu_frames, gpu_draws, gpu_shown;
 
 #define EFB_W 640
@@ -72,15 +82,13 @@ static inline uint32_t be16(const uint8_t* p) { return p[0] << 8 | p[1]; }
 
 /* ------------------------------------------------------------------ window */
 static const char* VS =
-    "#version 130\n"
     "in vec4 pos; in vec4 col0; in vec4 col1; in vec2 tc0; in vec2 tc1; in vec2 tc2; in vec2 tc3;\n"
     "centroid out vec4 c0; centroid out vec4 c1; centroid out vec2 t0; centroid out vec2 t1; centroid out vec2 t2; centroid out vec2 t3;\n"
     "void main() { gl_Position = pos; c0 = col0; c1 = col1; t0 = tc0; t1 = tc1; t2 = tc2; t3 = tc3; }\n";
-static const char* FS =
-    "#version 130\n"
+static const char* FS =                          /* shader() puts the version, and for the second program ZTEX, in front */
     "centroid in vec4 c0; centroid in vec4 c1; centroid in vec2 t0; centroid in vec2 t1; centroid in vec2 t2; centroid in vec2 t3; out vec4 frag;\n"
     "uniform int nstage, alogic; uniform ivec4 cin[16], ain[16], cop[16], aop[16], ord[16], atest;\n"
-    "uniform vec4 kc[16], creg[4]; uniform sampler2D tex[8];\n"
+    "uniform vec4 kc[16], creg[4]; uniform sampler2D tex[8]; uniform vec2 ztex; uniform vec4 zw;\n"
     "vec4 samp(int m, vec2 u) {\n"
     "  if (m == 0) return texture(tex[0], u); if (m == 1) return texture(tex[1], u);\n"
     "  if (m == 2) return texture(tex[2], u); if (m == 3) return texture(tex[3], u);\n"
@@ -123,11 +131,16 @@ static const char* FS =
     "  bool keep = alogic == 0 ? p && q : alogic == 1 ? p || q : alogic == 2 ? p != q : p == q;\n"
     "  if (!keep) discard;\n"
     "  frag = out_ / 255.0;\n"
+    "#ifdef ZTEX\n"                             /* depth from the last stage's texture (ztex: operation, bias; zw: weights) */
+    "  float z = dot(floor(tc + 0.5), zw) + ztex.y + (ztex.x == 1.0 ? floor(gl_FragCoord.z * 16777215.0 + 0.5) : 0.0);\n"
+    "  gl_FragDepth = mod(z, 16777216.0) / 16777215.0;\n"
+    "#endif\n"
     "}\n";
 
-static GLuint shader(GLenum kind, const char* src) {
+static GLuint shader(GLenum kind, const char* head, const char* src) {
     GLuint s = glCreateShader(kind);
-    glShaderSource(s, 1, &src, 0);
+    const char* parts[2] = {head, src};
+    glShaderSource(s, 2, parts, 0);
     glCompileShader(s);
     GLint ok;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -197,6 +210,9 @@ void gpu_init(void) {
     wide = env_int("WIDE", 0, 0, 1);
     win_w = 640 * ws;
     win_h = 480 * ws;
+    const char* win_size = getenv("WINDOW");                    /* 1-3: that many times 640x480; "1280x720": a window of that size */
+    int size_w, size_h;
+    if (win_size && sscanf(win_size, "%dx%d", &size_w, &size_h) == 2 && size_w > 0 && size_h > 0) win_w = size_w, win_h = size_h;
     const char* out_size = getenv("OUT");                       /* "3440x1440": full screen at that size */
     if (out_size && sscanf(out_size, "%dx%d", &win_w, &win_h) == 2) full = 1;
     float aspect = (float)win_w / win_h;
@@ -248,17 +264,20 @@ void gpu_init(void) {
     printf("[host] window: %s, %dx%d%s, picture drawn at %dx%d%s, up to %d pictures per second\n", glGetString(0x1F01),
            win_w, win_h, full ? " full screen" : "", (int)(512 * kx + 2 * margin), (int)(448 * ky),
            wide ? " (widescreen)" : "", shown_rate / show_every);
-    prog = glCreateProgram();
-    glAttachShader(prog, shader(GL_VERTEX_SHADER, VS));
-    glAttachShader(prog, shader(GL_FRAGMENT_SHADER, FS));
-    static const char* names[] = {"pos", "col0", "col1", "tc0", "tc1", "tc2", "tc3"};
-    for (int i = 0; i < 7; i++) glBindAttribLocation(prog, i, names[i]);
-    glLinkProgram(prog);
-    glUseProgram(prog);
-    #define U(v) u_##v = glGetUniformLocation(prog, #v)
-    U(nstage); U(cin); U(ain); U(cop); U(aop); U(ord); U(kc); U(creg); U(atest); U(alogic); U(tex);
-    int units[8] = {0, 1, 2, 3, 4, 5, 6, 7};
-    glUniform1iv(u_tex, 8, units);
+    for (int k = 0; k < 2; k++) {
+        Prog* p = &progs[k];
+        p->id = glCreateProgram();
+        glAttachShader(p->id, shader(GL_VERTEX_SHADER, "#version 130\n", VS));
+        glAttachShader(p->id, shader(GL_FRAGMENT_SHADER, k ? "#version 130\n#define ZTEX\n" : "#version 130\n", FS));
+        static const char* names[] = {"pos", "col0", "col1", "tc0", "tc1", "tc2", "tc3"};
+        for (int i = 0; i < 7; i++) glBindAttribLocation(p->id, i, names[i]);
+        glLinkProgram(p->id);
+        glUseProgram(p->id);
+        #define U(v) p->v = glGetUniformLocation(p->id, #v)
+        U(nstage); U(cin); U(ain); U(cop); U(aop); U(ord); U(kc); U(creg); U(atest); U(alogic); U(tex); U(ztex); U(zw);
+        int units[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+        glUniform1iv(p->tex, 8, units);
+    }
 
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -458,11 +477,14 @@ typedef struct {
     float kc[16][4], creg[4][4];
     GLuint tex[8];
     uint32_t mode[8], src[8], z, cm;
-    int cull, sc[4];
+    int cull, sc[4], ztype;                      /* ztype: 0 depth as drawn, else (operation << 2 | format) of the depth texture */
+    float zbias;
 } State;
 static State st;
 static void apply_state(const State* s);
 
+static uint64_t pic_spent;                       /* time put into replacement pictures this frame */
+#define PIC_BUDGET 3000000                       /* ns; the rest of them wait for the next frames, or the game would stutter */
 static uint8_t mipmapped[65536];                /* by GL texture: a replacement picture, which has smaller versions of itself */
 
 /* the GL texture of a replacement picture, 0 while it is not ready */
@@ -477,7 +499,8 @@ static GLuint pic_texture(int i) {
         if (!have) pic_want[pic_nwant++] = i;
     }
     pthread_mutex_unlock(&pic_lock);
-    if (!ready) return 0;
+    if (!ready || pic_spent > PIC_BUDGET) return 0;
+    uint64_t t0 = now_ns();
     pic_blend(p);
     p->id = new_texture(p->pw, p->ph, p->px);
     glGenerateMipmap(GL_TEXTURE_2D);
@@ -485,6 +508,7 @@ static GLuint pic_texture(int i) {
     free(p->px);
     p->px = 0;
     p->state = 3;
+    pic_spent += now_ns() - t0;
     return p->id;
 }
 
@@ -507,7 +531,7 @@ static GLuint texture_for(int m, uint32_t* mode_out, uint32_t* src_out) {
             if (addr + size > RAM_SIZE) return 0;
             uint64_t hash = 0xcbf29ce484222325u, v;
             for (size_t i = 0; i + 8 <= size; i += 8) { memcpy(&v, ram + addr + i, 8); hash = (hash ^ v) * 0x100000001b3u; }
-            if (palette || fmt >= 8)
+            if (fmt >= 8 && fmt <= 10)                /* only these use a palette */
                 for (int i = 0; i < (fmt == 8 ? 16 : fmt == 9 ? 256 : 16384); i++)
                     hash = (hash ^ tlut_mem[((tl & 1023) * 16 + i) & 0x7fff]) * 0x100000001b3u;
             if (!t->id || hash != t->hash) {
@@ -644,13 +668,20 @@ static inline void transform(const In* v, Out* o) {
 
 /* ------------------------------------------------------------------ one draw call */
 static void apply_state(const State* s) {
-    glUniform1i(u_nstage, s->nstage);
-    glUniform4iv(u_cin, s->nstage, s->cin[0]); glUniform4iv(u_ain, s->nstage, s->ain[0]);
-    glUniform4iv(u_cop, s->nstage, s->cop[0]); glUniform4iv(u_aop, s->nstage, s->aop[0]);
-    glUniform4iv(u_ord, s->nstage, s->ord[0]); glUniform4fv(u_kc, s->nstage, s->kc[0]);
-    glUniform4fv(u_creg, 4, s->creg[0]);
-    glUniform4i(u_atest, s->atest[0], s->atest[1], s->atest[2], s->atest[3]);
-    glUniform1i(u_alogic, s->alogic);
+    const Prog* p = &progs[s->ztype != 0];
+    glUseProgram(p->id);
+    glUniform1i(p->nstage, s->nstage);
+    glUniform4iv(p->cin, s->nstage, s->cin[0]); glUniform4iv(p->ain, s->nstage, s->ain[0]);
+    glUniform4iv(p->cop, s->nstage, s->cop[0]); glUniform4iv(p->aop, s->nstage, s->aop[0]);
+    glUniform4iv(p->ord, s->nstage, s->ord[0]); glUniform4fv(p->kc, s->nstage, s->kc[0]);
+    glUniform4fv(p->creg, 4, s->creg[0]);
+    glUniform4i(p->atest, s->atest[0], s->atest[1], s->atest[2], s->atest[3]);
+    glUniform1i(p->alogic, s->alogic);
+    if (s->ztype) {
+        static const float weights[4][4] = {{0, 0, 0, 1}, {1, 0, 0, 256}, {65536, 256, 1, 0}, {0}};      /* Z8, Z16, Z24X8 */
+        glUniform2f(p->ztex, (float)(s->ztype >> 2), s->zbias);
+        glUniform4fv(p->zw, 1, weights[s->ztype & 3]);
+    }
     for (int m = 0; m < 8; m++)
         if (s->tex[m]) bind_texture(s->tex[m], s->mode[m], m);
 
@@ -708,6 +739,7 @@ static void set_state(void) {
             }
         }
     st.z = bpr[0x40], st.cm = bpr[0x41];
+    if (bpr[0xf5] >> 2 & 3) st.ztype = bpr[0xf5] & 15, st.zbias = bpr[0xf4] & 0xffffff;
     st.cull = bpr[0] >> 14 & 3;                             /* 1 back faces, 2 front faces, 3 all */
     int y0 = (bpr[0x20] & 0x7ff) - 342, x0 = (bpr[0x20] >> 12 & 0x7ff) - 342;
     int y1 = (bpr[0x21] & 0x7ff) - 342, x1 = (bpr[0x21] >> 12 & 0x7ff) - 342;
@@ -862,6 +894,80 @@ static void copy_swizzle(uint32_t v, GLint* out) {
 
 #define PX(x) ((int)((x) * kx + 0.5f))
 #define PY(y) ((int)((y) * ky + 0.5f))
+/* The frame counter (COUNTER=1-4: top left, top right, bottom left, bottom right), drawn on the window itself in the presenter
+   thread.  GAME is what the game finishes a second; the second line counts the pictures that reach the screen, when that is
+   something else: TOTAL with the ones made in between (interp.h), SHOWN with a cap of 30. */
+static void counter(int cw, int ch) {
+    static const struct { char c; uint8_t row[7]; } font[] = {        /* 5 x 7, bit 4 = left */
+        {'0', {14, 17, 19, 21, 25, 17, 14}}, {'1', {4, 12, 4, 4, 4, 4, 14}}, {'2', {14, 17, 1, 2, 4, 8, 31}}, {'3', {31, 2, 4, 2, 1, 17, 14}},
+        {'4', {2, 6, 10, 18, 31, 2, 2}}, {'5', {31, 16, 30, 1, 1, 17, 14}}, {'6', {6, 8, 16, 30, 17, 17, 14}}, {'7', {31, 1, 2, 4, 8, 8, 8}},
+        {'8', {14, 17, 17, 14, 17, 17, 14}}, {'9', {14, 17, 17, 15, 1, 2, 12}}, {'A', {14, 17, 17, 31, 17, 17, 17}}, {'E', {31, 16, 16, 30, 16, 16, 31}},
+        {'F', {31, 16, 16, 30, 16, 16, 16}}, {'G', {14, 17, 16, 23, 17, 17, 15}}, {'H', {17, 17, 17, 31, 17, 17, 17}}, {'L', {16, 16, 16, 16, 16, 16, 31}},
+        {'M', {17, 27, 21, 21, 17, 17, 17}}, {'N', {17, 17, 25, 21, 19, 17, 17}}, {'O', {14, 17, 17, 17, 17, 17, 14}}, {'P', {30, 17, 17, 30, 16, 16, 16}},
+        {'S', {15, 16, 16, 14, 1, 1, 30}}, {'T', {31, 4, 4, 4, 4, 4, 4}}, {'W', {17, 17, 17, 21, 21, 21, 10}}};
+    enum { W = 96, H = 20 };
+    static int place = -1, wide_px, high_px;
+    static GLuint tex;
+    static struct { uint64_t t; unsigned long game, shown; } was[2];    /* a second ago, half a second ago */
+    if (place < 0) place = env_int("COUNTER", 0, 0, 4);
+    if (!place) return;
+    uint64_t now = now_ns();
+    if (!was[1].t || now - was[1].t >= 500000000u) {
+        char text[2][24] = {"", ""};
+        int two = interp || show_every > 1;
+        if (was[0].t) {
+            double s = (now - was[0].t) / 1e9;
+            snprintf(text[0], 24, two ? "GAME %.0f FPS" : "%.0f FPS", (gpu_frames - was[0].game) / s);
+            if (two) snprintf(text[1], 24, interp ? "TOTAL %.0f FPS" : "SHOWN %.0f FPS", (gpu_shown - was[0].shown) / s);
+        }
+        was[0] = was[1];
+        was[1].t = now, was[1].game = gpu_frames, was[1].shown = gpu_shown;
+        static uint8_t ink[H][W];
+        static uint32_t px[H][W];
+        memset(ink, 0, sizeof ink);
+        wide_px = 0;
+        high_px = two ? 18 : 9;
+        for (int l = 0; l < 2; l++) {                                   /* lines on the right end at the right */
+            int len = (int)strlen(text[l]), other = (int)strlen(text[!l]), pad = place % 2 ? 0 : other > len ? other - len : 0;
+            if (6 * (len + pad) + 1 > wide_px) wide_px = 6 * (len + pad) + 1;
+            for (int i = 0; i < len; i++)
+                for (int f = 0; f < (int)(sizeof font / sizeof *font); f++)
+                    if (font[f].c == text[l][i])
+                        for (int y = 0; y < 7; y++)
+                            for (int x = 0; x < 5; x++) ink[1 + 9 * l + y][1 + 6 * (i + pad) + x] = font[f].row[y] >> (4 - x) & 1;
+        }
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {                               /* white with a black edge */
+                int edge = 0;
+                for (int b = -1; b < 2; b++) for (int a = -1; a < 2; a++)
+                    if (y + b >= 0 && y + b < H && x + a >= 0 && x + a < W) edge |= ink[y + b][x + a];
+                px[y][x] = ink[y][x] ? 0xffffffffu : edge ? 0xff000000u : 0;
+            }
+        if (!tex) {
+            tex = new_texture(W, H, px);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexEnvi(0x2300 /* GL_TEXTURE_ENV */, 0x2200 /* .._MODE */, 0x1E01 /* GL_REPLACE */);
+        } else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    }
+    if (!wide_px) return;
+    int size = ch > 480 ? (ch + 240) / 360 : ch > 300 ? 2 : 1, gap = 4 * size, w = wide_px * size, h = high_px * size;
+    int x = place % 2 ? gap : cw - gap - w, y = place < 3 ? ch - gap - h : gap;      /* row 0 = bottom */
+    float l = 2.0f * x / cw - 1, r = 2.0f * (x + w) / cw - 1, b = 2.0f * y / ch - 1, t = 2.0f * (y + h) / ch - 1;
+    float u = (float)wide_px / W, v = (float)high_px / H;
+    glViewport(0, 0, cw, ch);
+    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+    glBlendFunc(0x302, 0x303);
+    glBegin(7 /* GL_QUADS */);
+    glTexCoord2f(0, v), glVertex2f(l, b), glTexCoord2f(u, v), glVertex2f(r, b), glTexCoord2f(u, 0), glVertex2f(r, t), glTexCoord2f(0, 0), glVertex2f(l, t);
+    glEnd();
+    glDisable(GL_BLEND);
+    glDisable(GL_TEXTURE_2D);
+}
+
 /* Showing a picture waits for the graphics driver for several milliseconds, so a third thread does it, with its own
    GL context. The renderer leaves the picture in one of two textures; if the screen is still busy with the last one,
    this one is simply not shown, and the game never waits. */
@@ -886,6 +992,7 @@ static void* presenter(void* unused) {
         while (front_ready < 0) pthread_cond_wait(&front_new, &front_mu);
         front_shown = front_ready;
         front_ready = -1;
+        after(&front_drawn[front_shown]);
         pthread_mutex_unlock(&front_mu);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, front[front_shown], 0);
@@ -896,6 +1003,8 @@ static void* presenter(void* unused) {
         if (w != cw || h != ch) { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }
         glBlitFramebuffer(0, 0, win_w, win_h, (cw - w) / 2, (ch - h) / 2, (cw - w) / 2 + w, (ch - h) / 2 + h, GL_COLOR_BUFFER_BIT,
                           w == win_w && h == win_h ? GL_NEAREST : GL_LINEAR);
+        counter(cw, ch);
+        GLsync used = glFenceSync(GL_FENCE, 0);
 #ifdef _WIN32
         plat_swap();
         if (interp) glFinish();                  /* no queue of pictures waiting at the driver */
@@ -903,6 +1012,7 @@ static void* presenter(void* unused) {
         glXSwapBuffers(dpy, win);
 #endif
         pthread_mutex_lock(&front_mu);
+        front_free[front_shown] = used;
         front_shown = -1;
         gpu_shown++;
         pthread_mutex_unlock(&front_mu);
@@ -920,6 +1030,8 @@ static void present(int x, int y, int w, int h, int sides) {
     pthread_mutex_lock(&front_mu);
     int slot = front_shown == 0 ? 1 : 0;                    /* not the one on its way to the screen */
     if (front_ready == slot) front_ready = -1;              /* an unshown older picture: replace it */
+    after(&front_free[slot]);
+    if (front_drawn[slot]) { glDeleteSync(front_drawn[slot]); front_drawn[slot] = 0; }
     pthread_mutex_unlock(&front_mu);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy_fbo);
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, front[slot], 0);
@@ -953,8 +1065,10 @@ static void present(int x, int y, int w, int h, int sides) {
         shots = strchr(shots, ',');
         if (shots) shots++;
     }
+    GLsync drawn = glFenceSync(GL_FENCE, 0);
     glFlush();
     pthread_mutex_lock(&front_mu);
+    front_drawn[slot] = drawn;
     front_ready = slot;
     pthread_cond_signal(&front_new);
     pthread_mutex_unlock(&front_mu);
@@ -1010,6 +1124,7 @@ static void efb_copy(uint32_t v) {
             last_draws = gpu_draws;
         }
         tex_epoch++;
+        pic_spent = 0;
     } else {                                                /* into a texture */
         uint32_t addr = (bpr[0x4b] << 5) & 0x1ffffff;
         int half = v >> 9 & 1, tw = w >> half, th = h >> half;

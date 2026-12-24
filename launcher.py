@@ -18,8 +18,11 @@ SETTINGS = os.path.join(HERE, 'launcher.json')
 ICON = os.path.join(HERE, 'GA_Recomp.ico')
 NOWIN = 0x08000000
 RESOLUTIONS = {'Native (matches the screen or window)': 0, **{f'{n}x  ({512 * n} x {448 * n})': n for n in range(1, 7)}}
-SCREENS = ['Full screen, widescreen', 'Full screen, 4:3', 'Window, 4:3']
-WINDOWS = {'640 x 480': 1, '1280 x 960': 2, '1920 x 1440': 3}
+SCREENS = ['Full screen, widescreen', 'Full screen, 4:3', 'Window, 4:3', 'Window, 16:9', 'Window, 21:9']
+# window sizes for each shape, small to large; full screen has no use for them and keeps showing the 4:3 ones
+WINDOWS = {'4:3': ['640 x 480', '1280 x 960', '1920 x 1440'], '16:9': ['1280 x 720', '1920 x 1080', '2560 x 1440'],
+           '21:9': ['1720 x 720', '2560 x 1080', '3440 x 1440']}
+COUNTERS = {'Off': 0, 'Top left': 1, 'Top right': 2, 'Bottom left': 3, 'Bottom right': 4}
 SMOOTH = {'4x': 4, 'Off': 0, '2x': 2, '8x': 8}                # samples a pixel (multisampling)
 # pictures per second when "Set frame cap" is ticked; the game itself always runs at 60.  Up to 60 its own pictures are
 # shown (30: every second one); above that the renderer draws in-between ones (interp.h)
@@ -33,6 +36,10 @@ TEXTURES[SHARP] = 'anime_colors.bin'
 CONTROLS = [('A', 'A', 'J'), ('B', 'X', 'K'), ('X', 'B', 'L'), ('Y', 'Y', 'I'), ('Z', 'RB', 'H'), ('L / R', 'LT / RT', 'U / O'),
             ('Start', 'Start', 'Enter'), ('Control stick', 'Left stick', 'W A S D'), ('C-stick', 'Right stick', '-'),
             ('D-pad', 'D-pad', 'Arrow keys'), ('Close the game', '-', 'Esc')]
+
+
+def window_sizes(screen):
+    return WINDOWS[screen.split(', ')[1]] if screen.startswith('Window') else WINDOWS['4:3']
 
 
 class XState(ctypes.Structure):
@@ -103,17 +110,22 @@ class App:
         f.columnconfigure(1, weight=1)
         self.vars = {}
         for row, (key, label, choices, default) in enumerate([
-                ('screen', 'Display', SCREENS, 1), ('res', 'Internal resolution', RESOLUTIONS, 0), ('win', 'Window size', WINDOWS, 1),
-                ('fps', 'Frame rate cap', CAPS, 2), ('aa', 'Edge smoothing', SMOOTH, 0), ('textures', 'Textures', TEXTURES, 0), ('sound', 'Sound', ('On', 'Off'), 0)]):
-            row += key in ('fps', 'aa', 'textures', 'sound')            # below the checkbox
+                ('screen', 'Display', SCREENS, 1), ('res', 'Internal resolution', RESOLUTIONS, 0), ('win', 'Window size', sum(WINDOWS.values(), []), 1),
+                ('fps', 'Frame rate cap', CAPS, 2), ('aa', 'Edge smoothing', SMOOTH, 0), ('counter', 'Frame counter', COUNTERS, 0), ('textures', 'Textures', TEXTURES, 0), ('sound', 'Sound', ('On', 'Off'), 0)]):
+            row += key in ('fps', 'aa', 'counter', 'textures', 'sound')            # below the checkbox
             names = [n for n in choices if n != SHARP or sharp.have()]
             v = tk.StringVar(value=saved.get(key) if saved.get(key) in names else names[default])
             text = ttk.Label(f, text=label)
-            text.grid(row=row + 1, column=0, sticky='w', pady=3)
+            text.grid(row=row + 1, column=0, sticky='w', pady=2)
             box = ttk.Combobox(f, textvariable=v, values=names, state='readonly', width=44)
             box.grid(row=row + 1, column=1, sticky='w', padx=8)
             box.bind('<<ComboboxSelected>>', lambda e: self.save())
             self.vars[key] = v
+            if key == 'screen':
+                box.bind('<<ComboboxSelected>>', lambda e: (self.show_sizes(), self.save()))
+            if key == 'win':
+                self.sizebox = box
+                self.show_sizes()
             if key == 'textures':
                 self.texturebox = box
                 self.addbutton = ttk.Button(f, text='Add full-size mod...', command=self.add_menu)
@@ -122,7 +134,7 @@ class App:
                 self.capwidgets = text, self.cap_menu(f, v, box)
         self.vars['generate'] = tk.BooleanVar(value=saved.get('generate') is True)      # off until ticked
         look.tick(tk.Checkbutton, f, text='Set frame cap (increases latency above 60)', variable=self.vars['generate'],
-                  command=lambda: (self.show_cap(), self.save())).grid(row=4, column=0, columnspan=2, sticky='w', pady=3)
+                  command=lambda: (self.show_cap(), self.save())).grid(row=4, column=0, columnspan=2, sticky='w', pady=2)
         self.show_cap()
         self.xinput = load_xinput()
         self.adapter = Adapter()
@@ -188,6 +200,18 @@ class App:
             menu.add_radiobutton(label=name, value=name, variable=var, command=self.save)
         return button
 
+    def show_sizes(self):
+        """the sizes of the chosen window shape; changing the shape keeps small, medium or large, if the screen has room for it"""
+        sizes, now = window_sizes(self.vars['screen'].get()), self.vars['win'].get()
+        self.sizebox['values'] = sizes
+        if now not in sizes:
+            at = next(group.index(now) for group in WINDOWS.values() if now in group)
+            metric = ctypes.windll.user32.GetSystemMetrics
+            room = metric(16), metric(17)                   # inside a maximized window: without title bar and taskbar
+            while at and any(int(n) > most for n, most in zip(sizes[at].split(' x '), room)):
+                at -= 1
+            self.vars['win'].set(sizes[at])
+
     def show_cap(self):
         """without a cap of your own the game's 60 are shown"""
         text, box = self.capwidgets
@@ -241,8 +265,9 @@ class App:
             return
         self.save()
         cap = CAPS[s['fps']] if s['generate'] else 60
-        env = {'PLAY': '1', 'SCALE': RESOLUTIONS[s['res']], 'WINDOW': WINDOWS[s['win']], 'AA': SMOOTH[s['aa']], 'FPS': 60 if cap == 30 else cap,
-               'SHOW_FPS': 30 if cap == 30 else 60, 'LOGOS': int(s['logos']), 'AUTOLOAD': 1}
+        env = {'PLAY': '1', 'SCALE': RESOLUTIONS[s['res']], 'WINDOW': s['win'].replace(' ', ''), 'AA': SMOOTH[s['aa']], 'FPS': 60 if cap == 30 else cap,
+               'SHOW_FPS': 30 if cap == 30 else 60, 'LOGOS': int(s['logos']), 'AUTOLOAD': 1,
+               'COUNTER': COUNTERS[s['counter']]}
         help_line = library.help_line()
         if help_line:
             env['HELPLINE'] = help_line
@@ -259,6 +284,8 @@ class App:
         if s['screen'].startswith('Full screen'):
             user32.SetProcessDPIAware()                     # real pixels, not scaled ones
             env.update(OUT=f'{user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}', WIDE=int('widescreen' in s['screen']))
+        else:
+            env['WIDE'] = int(not s['screen'].endswith('4:3'))
         speaker = None
         if s['sound'] == 'On':
             try:

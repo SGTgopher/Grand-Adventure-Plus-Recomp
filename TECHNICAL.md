@@ -30,11 +30,11 @@ The program carries no game code or data. On the launcher's Games/Saves tab you 
 | Disc | Adds |
 |---|---|
 | Grand Adventure (US) | the stock game; needed for everything else |
-| Grand Battle! Rush (Japan) | 0.164.0 with Japanese or English voices, the Rush opening |
-| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.164.1 (Japanese voices include Ace and Ohm) |
+| Grand Battle! Rush (Japan) | 0.165.0 with Japanese or English voices, the Rush opening |
+| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.165.1 (Japanese voices include Ace and Ohm) |
 | Grand Battle (US) | the 4Kids opening |
 
-- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.164.0 image just made), never its
+- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.165.0 image just made), never its
   source. Its four fingerprints must match. The images are taken apart into `installed/files` (each file once) and deleted.
 - Only `movie/oga2op.sfd` depends on the opening, so `library.compose` puts any opening with any patched game: it writes
   `installed/current.disc`, a list of which file lies where on the disc, which `runtime.c` reads in place of an image.
@@ -72,7 +72,7 @@ the frame rate cap, starts the chosen game, plays its sound and forwards gamepad
 - `look.py`  the launcher's style, after the patcher's; `gui_art.py` is a copy of the patcher's art file (copy it again if that changes).
 - `gpu.c`   live window (X11 + OpenGL through WSLg on the graphics card): C version of `render.py`, plus basic lighting,
   culling, copies to texture, draw batching and widescreen.  `input.c`  controller 1.  `run.sh`  starts the built game.
-- Display: full screen widescreen (checked at 3440x1440), full screen 4:3, or a window. Widescreen shows more 3D at the
+- Display: full screen widescreen (checked at 3440x1440), full screen 4:3, or a window in 4:3, 16:9 or 21:9 (`WINDOW=1280x720 WIDE=1`). Widescreen shows more 3D at the
   sides and keeps 2D in the 4:3 middle; full-width draws are stretched. The Widescreen setting in Grand Adventure+'s own
   Options (Off / 3D / 3D+2D on a console) is changed for the PC by `own_widescreen` in `lift.py`: it no longer squeezes anything and
   offers Off / On, where On stretches the 2D over the whole width (`hle_thunk_FUN_80411aa8` in `hle.c`, `spread` in `gpu.c`).
@@ -91,6 +91,12 @@ the frame rate cap, starts the chosen game, plays its sound and forwards gamepad
   GTX 1080 Ti, with dips around loading; other stages and fighters are unmeasured. Three threads: game, renderer
   (`gx.c`), and one that only puts pictures on screen (`gpu.c`). `PROF=frame,count` + `python3 profile.py` in WSL
   samples where time goes (`prof.c`).
+- Depth textures: the game resets the depth buffer in mid-frame with a full-screen rectangle whose depth comes from a texture
+  (BP 0xF4/0xF5). `gpu.c` has a second shader for those draws (`ZTEX`). Without it the ultimate attacks' scenes were hidden behind black.
+- The threads share pictures through fences (`after` in `gpu.c`). Without them a picture could be shown half cleared to black.
+- Frame counter: `COUNTER=1-4` (corner), drawn by the presenter thread on the window (`counter` in `gpu.c`). GAME = frames the game
+  finished, TOTAL = pictures shown with the ones made in between, SHOWN = with a cap of 30.
+- Replacement pictures go to the graphics card for at most about 3 ms a frame (`PIC_BUDGET`); the game's own texture shows until then.
 - The opening movie plays. No lines/points, fog, indirect textures, mipmaps.
 
 ## The compiler

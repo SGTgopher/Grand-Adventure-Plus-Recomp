@@ -26,6 +26,7 @@ typedef struct {
     int sides;                                   /* only43, see present() */
     int show[4];                                 /* the part of the frame buffer that goes to the screen */
     int map[MAPN];                               /* key -> sub + 1 */
+    GLsync uploaded;                             /* the textures decoded for this frame have arrived */
 } List;
 #define NLIST 5                                  /* newest, the one before, being recorded, and two being drawn from */
 static List lists[NLIST], *rec = &lists[0], *last = &lists[1], *prev = &lists[2], *held_last, *held_prev;
@@ -115,7 +116,9 @@ static uint64_t arrived;                          /* when the newest frame belon
 static void rec_present(int x, int y, int w, int h) {
     rec->show[0] = x, rec->show[1] = y, rec->show[2] = hidden ? 0 : w, rec->show[3] = h, rec->sides = only43;
     pair_up(rec, last);
-    glFlush();                                    /* textures decoded for this frame: visible to the drawing thread */
+    if (rec->uploaded) glDeleteSync(rec->uploaded);
+    rec->uploaded = glFenceSync(GL_FENCE, 0);     /* the drawing thread waits for the textures decoded for this frame */
+    glFlush();
     uint64_t now = now_ns(), period = 1000000000u / 60, want = arrived + period;
     int64_t late = (int64_t)(now - want);
     pthread_mutex_lock(&list_mu);
@@ -149,6 +152,7 @@ static void replay(const List* l, const List* p_, float a) {
                     if (fabsf(o[c] - p[c]) < 0.25f) o[c] = p[c] + (o[c] - p[c]) * a;
             }
         }
+    if (l->uploaded) glWaitSync(l->uploaded, 0, ~0ull);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     int applied = -1;
     for (int i = 0; i < l->nop; i++) {
@@ -173,7 +177,6 @@ static void replay(const List* l, const List* p_, float a) {
 static void* drawer(void* unused) {
     (void)unused;
     plat_drawing_current();
-    glUseProgram(prog);
     make_fbos();
     uint64_t due = 0;
     int sent_frame = -1, complete = 0;
