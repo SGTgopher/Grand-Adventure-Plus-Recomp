@@ -26,3 +26,4 @@ __pycache__/
 *.log
 sharp_textures*/
 unpack_*/
+crash_logs/

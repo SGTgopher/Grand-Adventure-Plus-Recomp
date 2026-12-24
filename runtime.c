@@ -64,7 +64,10 @@ jmp_buf* thread_savepoint(CPU* c) {
     uint32_t ctx = c->r[3];
     int i = find(ctx);
     if (i >= 0 && i != cur) fib[i].ctx = 0;
-    fib[cur].ctx = ctx;
+    /* A thread that has ended (OSThread state 0, or 8 = waiting to be joined) comes through here one last time: its slot is
+       free again as soon as another thread runs.  Loading and saving start threads at ever new addresses. */
+    uint32_t state = r16(c, ctx + 0x2c8);
+    fib[cur].ctx = state == 0 || state == 8 ? 0 : ctx;
     fib[cur].saved = *c;
     return &fib[cur].resume;
 }
@@ -222,10 +225,13 @@ void guest_poll(CPU* c) {
     poll_count = POLL_EVERY;
     if (realtime) {                          /* playing: the guest clock follows the PC's */
         gx_pump();
+        /* No guest thread is runnable: do not spin a CPU core.  But never nap inside an interrupt, which often comes while all
+           threads wait: the memory card's checksums run there, and the sound buffer repeated (a buzz) until they were done. */
+        int idle = !r32(c, 0x800000e4) && !in_irq && (c->msr & 0x8000u);
 #ifdef _WIN32
-        if (!r32(c, 0x800000e4)) plat_sleep_us(300);
+        if (idle) plat_sleep_us(300);
 #else
-        if (!r32(c, 0x800000e4)) usleep(300);    /* no guest thread is runnable: do not spin a CPU core */
+        if (idle) usleep(300);
 #endif
         uint64_t now = host_ticks();
         if (now > timebase) timebase = now;

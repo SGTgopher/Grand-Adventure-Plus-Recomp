@@ -1,7 +1,7 @@
 """Launcher for the recompiled game: which disc to play, display settings, controller help, and gamepad pass-through.
 The game is a Windows program of its own (builds/<id>/boot.exe; without the MinGW compiler it is built and run in WSL,
 see run.sh) with its own window; this program starts it, stops it, plays its sound and forwards gamepads to it."""
-import ctypes, json, os, queue, runpy, shlex, subprocess, sys, threading, traceback
+import collections, ctypes, glob, json, os, queue, runpy, shlex, subprocess, sys, threading, time, traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -15,6 +15,8 @@ from speaker import Speaker
 
 HERE = gamesetup.HERE
 SETTINGS = os.path.join(HERE, 'launcher.json')
+VERSION = '0.1.5'
+CRASHES = os.path.join(HERE, 'crash_logs')                   # one text file for each crash or freeze, the newest ten
 ICON = os.path.join(HERE, 'GA_Recomp.ico')
 NOWIN = 0x08000000
 RESOLUTIONS = {'Native (matches the screen or window)': 0, **{f'{n}x  ({512 * n} x {448 * n})': n for n in range(1, 7)}}
@@ -40,6 +42,18 @@ CONTROLS = [('A', 'A', 'J'), ('B', 'X', 'K'), ('X', 'B', 'L'), ('Y', 'Y', 'I'), 
 
 def window_sizes(screen):
     return WINDOWS[screen.split(', ')[1]] if screen.startswith('Window') else WINDOWS['4:3']
+
+
+def crash_log(code, about, lines):
+    """keep what the game said last; returns the file's name"""
+    os.makedirs(CRASHES, exist_ok=True)
+    name = time.strftime('crash_%Y-%m-%d_%H-%M-%S.txt')
+    with open(os.path.join(CRASHES, name), 'w', encoding='utf-8') as f:
+        f.write(f'GA+ Recomp {VERSION}, {time.strftime("%Y-%m-%d %H:%M:%S")}\nexit code {code} ({code & 0xffffffff:#x})\n')
+        f.write(''.join(f'{k}: {v}\n' for k, v in about.items()) + '\nThe last things the game said:\n' + '\n'.join(lines) + '\n')
+    for old in sorted(glob.glob(os.path.join(glob.escape(CRASHES), 'crash_????-??-??_??-??-??.txt')))[:-10]:
+        os.remove(old)
+    return name
 
 
 class XState(ctypes.Structure):
@@ -98,6 +112,7 @@ class App:
             saved = {}
         self.saved = saved
         self.busy, self.done, self.child = False, None, None
+        self.reader = None
         look.dress(root)
         self.window = look.Window(root, (('play', 'Play'), ('games', 'Games/Saves'), ('controller', 'Controller')), self.toggle)
         f, discs = self.window.page('play'), self.window.page('games')
@@ -311,20 +326,34 @@ class App:
         user32.AllowSetForegroundWindow(self.proc.pid)       # the game window may come to the front
         if speaker:
             threading.Thread(target=self.sound, args=(speaker, self.proc.stderr), daemon=True).start()
-        threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
+        about = {'build': f"{self.games.vars['build'].get()} ({code})", **{k: s[k] for k in ('screen', 'res', 'win', 'aa', 'fps', 'generate', 'textures', 'sound')}}
+        self.reader = threading.Thread(target=self.read, args=(self.proc, about), daemon=True)
+        self.reader.start()
         self.play['text'] = 'Stop'
         self.games.lock(True)
         self.last = [None] * 4
         self.say('Starting. Press Start to skip the opening movie.')
 
-    def read(self, proc):
+    def read(self, proc, about):
+        started, last, frozen = time.time(), collections.deque(maxlen=400), False
         for raw in proc.stdout:
             line = raw.decode('utf-8', 'replace').replace('\0', '').rstrip()
             if line.startswith('[rumble]'):
                 self.adapter.rumble(int(line.split()[1]), line.split()[2] == '1')
                 continue
-            if line.startswith(('[host] window', '[host] frame', '[host] memory', 'STOPPED')) or 'error' in line.lower():
+            last.append(f'{time.time() - started:8.1f}  {line}')
+            if line.startswith('[host] not responding'):
+                frozen = True
+            elif line.startswith('[host] going on'):
+                frozen = False
+            if line.startswith(('[host] window', '[host] frame', '[host] memory', '[host] not responding', '[host] going on', 'STOPPED')) or 'error' in line.lower():
                 self.lines.put(line)
+        code = proc.wait()
+        if code or frozen:
+            try:
+                self.lines.put(f'The game stopped unexpectedly. Details: crash_logs\\{crash_log(code, about, last)}')
+            except OSError as error:
+                self.lines.put(f'The crash log could not be written: {error}')
 
     def sound(self, speaker, pipe):
         speaker.pump(pipe)
@@ -361,6 +390,8 @@ class App:
             if self.child and self.child.poll() is None:      # the patcher we started, and its worker processes
                 subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.child.pid)], capture_output=True, creationflags=NOWIN)
         self.stop()
+        if self.reader:
+            self.reader.join(2)                               # it may still be writing a crash log
         self.adapter.close()
         self.root.destroy()
 

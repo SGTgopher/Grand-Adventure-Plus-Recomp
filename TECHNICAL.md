@@ -99,6 +99,14 @@ the frame rate cap, starts the chosen game, plays its sound and forwards gamepad
 - Replacement pictures go to the graphics card for at most about 3 ms a frame (`PIC_BUDGET`); the game's own texture shows until then.
 - The opening movie plays. No lines/points, fog, indirect textures, mipmaps.
 
+## Crash logs
+The launcher keeps the last 400 lines the game printed and writes them to `crash_logs/` when the game ends with an exit code other than 0,
+or is closed while it is not responding (`crash_log` in `launcher.py`). `boot.c` prints what goes in: `trap` for the game's own checks,
+`on_crash` for a Windows exception, and `watch`, which speaks up after 10 seconds without a finished frame.
+
+Game threads run on 64 host stacks. A thread that has ended gives its place back in `thread_savepoint` (`runtime.c`); loading and saving start
+threads at ever new addresses. The game thread naps while nothing is runnable, but never inside an interrupt: that starved the sound while saving.
+
 ## The compiler
 `package.py` puts a small part of the winlibs GCC (about 80 MB of 950) into the package as `mingw64/`: it asks the compiler which programs,
 DLLs, headers and libraries it uses for our sources, so the list follows changes. With it the package needs nothing else on a PC

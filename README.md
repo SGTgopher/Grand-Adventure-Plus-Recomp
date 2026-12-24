@@ -44,6 +44,10 @@ The Anime Colors that come with the program are as sharp as the original game. T
 
 For the GameCube adapter, install the WinUSB driver the way Dolphin's guide describes (Zadig), and close Dolphin first.
 
+## If the game crashes or freezes
+
+The launcher keeps a text file about it in the `crash_logs` folder beside the program (the newest ten). After a freeze, close the game first. The file says what the game did last and which settings were on; it holds no game data and is never sent anywhere. Attach it when you [report a problem](../../issues).
+
 ## Known limits
 
 - An early version: menus and Versus fights are tested, but nobody has played through every mode yet.

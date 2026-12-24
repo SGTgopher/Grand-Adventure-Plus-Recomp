@@ -2,6 +2,7 @@
    (The WSL build uses ucontext, X11 and GLX directly instead.) */
 #include <stddef.h>
 void plat_init(void);
+void plat_on_crash(void (*report)(unsigned code, unsigned long long place));   /* place = address - start of the program */
 void* plat_fiber_main(void);                       /* the running host stack, as a fiber */
 void* plat_fiber_new(void (*fn)(int), int arg, size_t stack);
 void plat_fiber_free(void* fiber);

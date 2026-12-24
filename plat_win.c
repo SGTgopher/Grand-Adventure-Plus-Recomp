@@ -14,6 +14,17 @@ void plat_init(void) {
     timeBeginPeriod(1);                        /* 1 ms sleeps */
     _setmode(2, _O_BINARY);                    /* file 2 carries the sound */
 }
+static void (*crash_report)(unsigned, unsigned long long);
+static LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
+    static LONG once;
+    if (InterlockedExchange(&once, 1)) Sleep(INFINITE);      /* another thread is already reporting */
+    crash_report(e->ExceptionRecord->ExceptionCode, (uintptr_t)e->ExceptionRecord->ExceptionAddress - (uintptr_t)GetModuleHandleA(0));
+    return EXCEPTION_CONTINUE_SEARCH;                        /* then Windows ends the program and notes it as usual */
+}
+void plat_on_crash(void (*report)(unsigned, unsigned long long)) {
+    crash_report = report;
+    SetUnhandledExceptionFilter(crashed);
+}
 void plat_sleep_us(int us) {
     static __thread HANDLE timer;
     if (!timer) timer = CreateWaitableTimerExA(0, 0, 0x00000002 /* high resolution */, TIMER_ALL_ACCESS);

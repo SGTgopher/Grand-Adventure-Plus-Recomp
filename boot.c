@@ -43,7 +43,37 @@ void trap(CPU* c, uint32_t pc, const char* why) {
     _exit(1);
     longjmp(out, 1);
 }
-#ifndef _WIN32
+#ifdef _WIN32
+#include <pthread.h>
+static void on_crash(unsigned code, unsigned long long place) {      /* the program itself failed, not the game's own checks */
+    printf("STOPPED: the program crashed (Windows error %08X at +%#llx)\n", code, place);
+    printf("  last hardware register %#x\n", mmio_last);
+    backtrace_ring();
+    stats();
+    dump_threads();
+    fflush(stdout);
+}
+/* Says so when the game stops making pictures, and when it goes on: the launcher keeps a log if it never does. */
+static void* watch(void* unused) {
+    (void)unused;
+    unsigned long last = 0;
+    int still = 0;
+    for (;; plat_sleep_us(500000)) {
+        unsigned long now = __atomic_load_n(&stat_frames, __ATOMIC_RELAXED);
+        if (now != last) {
+            if (still >= 20) printf("[host] going on again\n");
+            last = now;
+            still = 0;
+        } else if (now && ++still == 20) {
+            printf("[host] not responding: no new picture for 10 seconds; last hardware register %#x\n", mmio_last);
+            backtrace_ring();
+            stats();
+            dump_threads();
+        }
+    }
+    return 0;
+}
+#else
 static void where(void) {                    /* the chain of guest functions running right now (innermost first) */
     void* p[40];
     int n = backtrace(p, 40);
@@ -83,6 +113,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     plat_init();
     setvbuf(stdout, 0, _IONBF, 0);
+    plat_on_crash(on_crash);
 #else
     setvbuf(stdout, 0, _IOLBF, 0);
 #endif
@@ -100,7 +131,11 @@ int main(int argc, char** argv) {
     if (argc > 2) disc_open(argv[2]);
     { void exi_init(const char*); exi_init(getenv("MEMCARD")); }
 #ifdef _WIN32
-    if (getenv("PLAY")) gx_thread_start();
+    if (getenv("PLAY")) {
+        pthread_t t;
+        gx_thread_start();
+        pthread_create(&t, 0, watch, 0);
+    }
 #else
     signal(SIGALRM, on_alarm);
     if (getenv("PLAY")) gx_thread_start();
