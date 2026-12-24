@@ -2,14 +2,15 @@
 
 installed/index.json    what is there
 installed/files/        every disc file, once, named after its contents
-installed/stock/ ...    program and file table of each game: stock, two_jp, two_en (0.163.0), ace_jp, ace_en (Saving Ace 0.163.1)
+installed/stock/ ...    program and file table of each game: stock, two_jp, two_en (0.164.0), ace_jp, ace_en (Saving Ace 0.164.1)
 installed/current.*     the disc made up for the game being played: a list of which file lies where (disc_open in runtime.c)
 
 A file that several games share is kept once.  The opening is one file on the disc and nothing else depends on it, so any
 opening goes with any patched game.  Only the packaged patcher is run, never its source."""
-import glob, hashlib, json, os, re, shutil, struct, subprocess, time
+import glob, hashlib, json, os, re, shutil, struct, subprocess, time, zlib
 
 import gamesetup
+import helpline
 
 HERE = gamesetup.HERE
 ROOT = os.path.join(HERE, 'installed')
@@ -128,7 +129,7 @@ def patcher():
 
 
 def number(edition):
-    """'0.163.0' / '0.163.1': of the installed game, else of the patcher"""
+    """'0.164.0' / '0.164.1': of the installed game, else of the patcher"""
     made = [g['number'] for k, g in index()['games'].items() if k.startswith(edition + '_')]
     return min(made) if made else patcher_number(edition)
 
@@ -222,7 +223,7 @@ def plan(good):
     steps = [('stock', None)] if 'en' in good and not have_game('stock') else []
     steps += [('intro', i) for i, (disc, _, _) in INTROS.items() if disc in good and not have_intro(i)]
     if patcher() and ('en' in good or have_game('stock')):
-        for voice in VOICES:                                 # Saving Ace is made from 0.163.0 with the same voices
+        for voice in VOICES:                                 # Saving Ace is made from 0.164.0 with the same voices
             two = current('two', voice)
             if 'jp' in good and not two:
                 steps.append(('two', voice))
@@ -377,6 +378,18 @@ def install(steps, discs, say=print, step=lambda text: None, started=lambda proc
 
 
 # ---- playing
+def help_line():
+    """the new text for the Widescreen setting, made once from the installed game (helpline.py); '' = keep the old one"""
+    name = 'installed/helpline.bin'
+    target = os.path.join(HERE, name)
+    try:
+        if not os.path.exists(target):
+            helpline.make(os.path.join(ROOT, index()['games']['stock']['files']['oga2.apf'][0]), target)
+        return name
+    except (OSError, KeyError, ValueError, IndexError, struct.error, zlib.error):
+        return ''
+
+
 def compose(edition, voice, intro):
     """write installed/current.disc for this choice; returns (game code, the list's path seen from the program's folder)"""
     content = index()

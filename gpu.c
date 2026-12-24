@@ -8,6 +8,19 @@
 #include "player_gl.h"
 #include "texpack.h"
 #include "diffs.h"
+
+/* the help line of Grand Adventure+'s Widescreen setting: this picture is replaced by the one in the file HELPLINE, which the
+   launcher makes from the player's own game (helpline.py; 232 x 24, one byte of coverage each, black) */
+#define HELP_OLD 0x5dadcb457eef4802u
+static uint8_t help_line[232 * 24];
+static int help_have;
+
+static void help_open(const char* path) {
+    FILE* f = path && *path ? fopen(path, "rb") : 0;
+    if (!f) return;
+    help_have = fread(help_line, 1, sizeof help_line, f) == sizeof help_line;
+    fclose(f);
+}
 #include <time.h>
 #include <pthread.h>
 #include <signal.h>
@@ -177,6 +190,7 @@ void gpu_init(void) {
     gpu_on = 1;
     pics_open(getenv("TEXTURES"));
     diffs_open(getenv("RECOLOUR"));
+    help_open(getenv("HELPLINE"));
     int scale = env_int("SCALE", 2, 0, 8);                      /* 0: draw at the window's own resolution */
     show_every = env_int("SHOW_FPS", 60, 30, 60) <= 30 ? 2 : 1;
     int ws = env_int("WINDOW", 1, 1, 3), full = 0;
@@ -474,8 +488,6 @@ static GLuint pic_texture(int i) {
     return p->id;
 }
 
-#include "helpline.h"
-
 /* the GL texture for texture map m, decoded and uploaded if need be; 0 if there is none */
 static GLuint texture_for(int m, uint32_t* mode_out, uint32_t* src_out) {
     int r = (m < 4 ? 0x80 : 0xa0) + (m & 3);
@@ -503,11 +515,11 @@ static GLuint texture_for(int m, uint32_t* mode_out, uint32_t* src_out) {
                 const Diff* d = ndiffs ? diff_find(ram + addr, size, w, h, fmt, tlut_mem, base) : 0;
                 decode(d ? diff_apply(d, ram + addr, tlut_mem, base) : ram + addr, w, h, fmt, tl & 1023, tl >> 10 & 3);
                 if (d) diff_apply(d, ram + addr, tlut_mem, base);              /* the palette as it was */
-                if (fmt == 9 && w == 232 && h == 24) {          /* the Widescreen setting's help line? */
+                if (help_have && fmt == 9 && w == 232 && h == 24) {   /* the Widescreen setting's help line? */
                     uint64_t data = 0xcbf29ce484222325u;
                     for (size_t i = 0; i + 8 <= size; i += 8) { memcpy(&v, ram + addr + i, 8); data = (data ^ v) * 0x100000001b3u; }
                     if (data == HELP_OLD)
-                        for (int i = 0; i < 232 * 24; i++) pix[i] = (uint32_t)(help_line[i / 2] >> (i & 1 ? 0 : 4) & 15) * 17 << 24;
+                        for (int i = 0; i < 232 * 24; i++) pix[i] = (uint32_t)help_line[i] << 24;
                 }
                 if (!t->id) t->id = new_texture(w, h, pix);
                 else {

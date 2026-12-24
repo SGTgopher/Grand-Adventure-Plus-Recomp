@@ -6,10 +6,11 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 
 ## What it does
 
-- Plays the stock game, Grand Adventure+ 0.163.0 and the Saving Ace edition 0.163.1, chosen from a drop-down
+- Plays the stock game, Grand Adventure+ 0.164.0 and the Saving Ace edition 0.164.1, chosen from a drop-down
 - Full screen in widescreen or 4:3, or a window, at your monitor's resolution, with edge smoothing
 - Optional generated in-between frames above 60 a second
 - **Textures**: the game's own, or **Anime Colors**, colours based on the texture mod by Remote_Performer2021, applied to the textures from your own disc at their original size. If you have downloaded that mod, the launcher can add it for the full-size pictures (see below)
+- A 7th costume for Luffy in Grand Adventure+, contributed by Remote_Performer2021, with every Textures setting. (The stock game has no 7th costume; there, Anime Colors puts that outfit on his costume 5.)
 - Japanese or English voices and a choice of opening movie (Grand Adventure+)
 - Keyboard, XInput gamepads, and the GameCube controller adapter with rumble
 - Save files you can import from Dolphin (`.raw` cards or a single `.gci`); one save works in every build
@@ -22,8 +23,8 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 | Disc | Adds |
 |---|---|
 | *One Piece: Grand Adventure* (USA) | the stock game; needed for everything else |
-| *One Piece: Grand Battle! Rush* (Japan) | Grand Adventure+ 0.163.0 |
-| *One Piece: Grand Battle! 3* (Japan), with Rush | the Saving Ace edition 0.163.1 |
+| *One Piece: Grand Battle! Rush* (Japan) | Grand Adventure+ 0.164.0 |
+| *One Piece: Grand Battle! 3* (Japan), with Rush | the Saving Ace edition 0.164.1 |
 | *One Piece: Grand Battle* (USA) | one more opening movie |
 
 - About 15 GB of free disk space while installing; less is kept afterwards
@@ -60,4 +61,4 @@ Unofficial fan project, not affiliated with or endorsed by Bandai Namco, Shueish
 
 ## Credits
 
-SGT gopher. Anime Colors textures by Remote_Performer2021 ([release post](https://www.reddit.com/r/OnePiece/comments/1jkc79t/one_piece_grand_adventure_texture_color_mod/)).
+SGT gopher. Luffy's 7th costume and the Anime Colors textures by Remote_Performer2021 ([release post](https://www.reddit.com/r/OnePiece/comments/1jkc79t/one_piece_grand_adventure_texture_color_mod/)).

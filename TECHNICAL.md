@@ -30,11 +30,11 @@ The program carries no game code or data. On the launcher's Games/Saves tab you 
 | Disc | Adds |
 |---|---|
 | Grand Adventure (US) | the stock game; needed for everything else |
-| Grand Battle! Rush (Japan) | 0.163.0 with Japanese or English voices, the Rush opening |
-| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.163.1 (Japanese voices include Ace and Ohm) |
+| Grand Battle! Rush (Japan) | 0.164.0 with Japanese or English voices, the Rush opening |
+| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.164.1 (Japanese voices include Ace and Ohm) |
 | Grand Battle (US) | the 4Kids opening |
 
-- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.163.0 image just made), never its
+- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.164.0 image just made), never its
   source. Its four fingerprints must match. The images are taken apart into `installed/files` (each file once) and deleted.
 - Only `movie/oga2op.sfd` depends on the opening, so `library.compose` puts any opening with any patched game: it writes
   `installed/current.disc`, a list of which file lies where on the disc, which `runtime.c` reads in place of an image.
@@ -76,7 +76,8 @@ the frame rate cap, starts the chosen game, plays its sound and forwards gamepad
   sides and keeps 2D in the 4:3 middle; full-width draws are stretched. The Widescreen setting in Grand Adventure+'s own
   Options (Off / 3D / 3D+2D on a console) is changed for the PC by `own_widescreen` in `lift.py`: it no longer squeezes anything and
   offers Off / On, where On stretches the 2D over the whole width (`hle_thunk_FUN_80411aa8` in `hle.c`, `spread` in `gpu.c`).
-  Its help line reads "Stretch 2D elements." (`helpline.h`, put in place of the old picture in `texture_for`).
+  Its help line reads "Stretch 2D elements." (`helpline.py` cuts the letters from the player's installed game into `installed/helpline.bin`,
+  which `texture_for` in `gpu.c` puts in place of the old picture).
 - Reached: title, main menu, Grand Adventure sea map and dialogue, Grand Battle > Versus > Single Player, settings,
   character select, stage select, and the 3D fight intro.
 - A Versus fight runs (health bars, timer, both fighters). Not yet played by hand.

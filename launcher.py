@@ -243,6 +243,9 @@ class App:
         cap = CAPS[s['fps']] if s['generate'] else 60
         env = {'PLAY': '1', 'SCALE': RESOLUTIONS[s['res']], 'WINDOW': WINDOWS[s['win']], 'AA': SMOOTH[s['aa']], 'FPS': 60 if cap == 30 else cap,
                'SHOW_FPS': 30 if cap == 30 else 60, 'LOGOS': int(s['logos']), 'AUTOLOAD': 1}
+        help_line = library.help_line()
+        if help_line:
+            env['HELPLINE'] = help_line
         if TEXTURES[s['textures']]:
             file = 'textures/' + TEXTURES[s['textures']]
             if os.path.isfile(os.path.join(HERE, file)):

@@ -37,6 +37,19 @@ ALSO = {
     '64x64_72da90a82185c1fa_14': ['64x64_630052114d7cb46a_14'],
     '64x64_e02398724bfd3f40_14': ['64x64_a768a889623dec4d_14', '64x64_bb1e7765444e22aa_14', '64x64_c7589ccea99e1f2a_14'],
     '64x64_95358e5e112c09c2_14': ['64x64_b0cac9a94bafa511_14'],
+    # Luffy's costume 7, which has the mod's outfit as its own textures (0.164)
+    '256x256_48d0ef285e8079fa_14': ['256x256_2b8dab3a02a2f1c1_14'],
+    '64x32_402fac22c8c092ee_14': ['64x32_6cd95321f0b784de_14'],
+    '16x16_8e496c800e029001_14': ['16x16_b71fbc59660b33dd_14'],
+    '64x128_07ecd41fa9bc9265_14': ['64x128_d8ec11395cd23009_14'],
+    '64x128_b37e932336a5750b_14': ['64x128_d69810d9238e0b74_14'],
+    '64x64_a720c4c81b42a4af_14': ['64x64_4099133474b2ba46_14'],
+    '128x64_75883c27066f9849_5': ['128x64_ad8cbf68e06ae18d_5'],
+    '64x69_1da9e33c7fcd2c5c_ded4ffe28253f46e_9': ['64x69_0983710ce94564c8_1fc8daad42e57b14_9'],
+    '64x69_7c95090d9b39a0a6_57f3abc63ad7e5fd_9': ['64x69_f3d603785c8390ff_55d75144dcb7f0b6_9'],
+    '128x64_823e7fa29304debf_14': ['128x64_58b5a376ec9354b4_14'],
+    '296x344_d359760238feb59b_290788abada5bf2a_9': ['296x344_137b64176f2ff41a_2a3c0a4f9eef0fde_9'],
+    '208x372_2f4cc2ffe61b7f01_93996e0c379a23c2_9': ['208x372_5d8ac6c6f981c9a4_22552d86524c6ecc_9'],
 }
 # where Grand Adventure+'s own texture stays visible, x-y-width-height on the texture: the tattoo on Ace's second costume
 KEEP = {'256x256_b89761568707dad9_14': '212-5-21-51'}
@@ -62,8 +75,19 @@ def have():
         return False
 
 
+def refresh():
+    """a mod added before ALSO got new names: give those textures their pictures too"""
+    for name, others in ALSO.items():
+        path = os.path.join(FOLDER, f'tex1_{name}.png')
+        for other in others:
+            new = os.path.join(FOLDER, f'tex1_{other}{".keep" + KEEP[other] if other in KEEP else ""}.png')
+            if os.path.exists(path) and not os.path.exists(new):
+                shutil.copyfile(path, new)
+
+
 def folders(stock):
     """what the game is given (TEXTURES)"""
+    refresh()
     name = os.path.basename(FOLDER)
     return f'{name},{name}/{STOCK_ONLY}' if stock else name
 
