@@ -15,7 +15,7 @@ from speaker import Speaker
 
 HERE = gamesetup.HERE
 SETTINGS = os.path.join(HERE, 'launcher.json')
-VERSION = '0.1.7'
+VERSION = '0.1.8'
 CRASHES = os.path.join(HERE, 'crash_logs')                   # one text file for each crash or freeze, the newest ten
 ICON = os.path.join(HERE, 'GA_Recomp.ico')
 NOWIN = 0x08000000
