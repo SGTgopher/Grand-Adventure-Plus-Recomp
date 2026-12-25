@@ -6,7 +6,7 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 
 ## What it does
 
-- Plays the stock game, Grand Adventure+ 0.166.0 and the Saving Ace edition 0.166.1, chosen from a drop-down
+- Plays the stock game, Grand Adventure+ 0.167.0 and the Saving Ace edition 0.167.1, chosen from a drop-down
 - Full screen in widescreen or 4:3, or a window in 4:3, 16:9 or 21:9, at your monitor's resolution, with edge smoothing
 - Optional generated in-between frames above 60 a second
 - Optional frame counter in a corner of your choice: the game's own frames, and the total with generated ones
@@ -24,8 +24,8 @@ A Windows version of *One Piece: Grand Adventure* (GameCube, USA) and of the fan
 | Disc | Adds |
 |---|---|
 | *One Piece: Grand Adventure* (USA) | the stock game; needed for everything else |
-| *One Piece: Grand Battle! Rush* (Japan) | Grand Adventure+ 0.166.0 |
-| *One Piece: Grand Battle! 3* (Japan), with Rush | the Saving Ace edition 0.166.1 |
+| *One Piece: Grand Battle! Rush* (Japan) | Grand Adventure+ 0.167.0 |
+| *One Piece: Grand Battle! 3* (Japan), with Rush | the Saving Ace edition 0.167.1 |
 | *One Piece: Grand Battle* (USA) | one more opening movie |
 
 - About 15 GB of free disk space while installing; less is kept afterwards

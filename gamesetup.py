@@ -1,6 +1,6 @@
 """Turn a game's main.dol into a Windows program: translate it to C (lift.py), then compile that.  The program ships no game
 code or data: library.py takes main.dol from the player's own discs.  Builds are kept by main.dol in builds/<code>, so games
-that share one (0.166.0 and Saving Ace with the same voices) share a build."""
+that share one (0.167.0 and Saving Ace with the same voices) share a build."""
 import concurrent.futures, hashlib, os, re, shutil, subprocess, sys, tempfile
 
 FROZEN = getattr(sys, 'frozen', False)                       # running as GA+ Recomp.exe: the program's files are beside it

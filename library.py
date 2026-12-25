@@ -2,7 +2,7 @@
 
 installed/index.json    what is there
 installed/files/        every disc file, once, named after its contents
-installed/stock/ ...    program and file table of each game: stock, two_jp, two_en (0.166.0), ace_jp, ace_en (Saving Ace 0.166.1)
+installed/stock/ ...    program and file table of each game: stock, two_jp, two_en (0.167.0), ace_jp, ace_en (Saving Ace 0.167.1)
 installed/current.*     the disc made up for the game being played: a list of which file lies where (disc_open in runtime.c)
 
 A file that several games share is kept once.  The opening is one file on the disc and nothing else depends on it, so any
@@ -129,7 +129,7 @@ def patcher():
 
 
 def number(edition):
-    """'0.166.0' / '0.166.1': of the installed game, else of the patcher"""
+    """'0.167.0' / '0.167.1': of the installed game, else of the patcher"""
     made = [g['number'] for k, g in index()['games'].items() if k.startswith(edition + '_')]
     return min(made) if made else patcher_number(edition)
 
@@ -223,7 +223,7 @@ def plan(good):
     steps = [('stock', None)] if 'en' in good and not have_game('stock') else []
     steps += [('intro', i) for i, (disc, _, _) in INTROS.items() if disc in good and not have_intro(i)]
     if patcher() and ('en' in good or have_game('stock')):
-        for voice in VOICES:                                 # Saving Ace is made from 0.166.0 with the same voices
+        for voice in VOICES:                                 # Saving Ace is made from 0.167.0 with the same voices
             two = current('two', voice)
             if 'jp' in good and not two:
                 steps.append(('two', voice))

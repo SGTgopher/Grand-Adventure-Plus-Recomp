@@ -30,11 +30,11 @@ The program carries no game code or data. On the launcher's Games/Saves tab you 
 | Disc | Adds |
 |---|---|
 | Grand Adventure (US) | the stock game; needed for everything else |
-| Grand Battle! Rush (Japan) | 0.166.0 with Japanese or English voices, the Rush opening |
-| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.166.1 (Japanese voices include Ace and Ohm) |
+| Grand Battle! Rush (Japan) | 0.167.0 with Japanese or English voices, the Rush opening |
+| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.167.1 (Japanese voices include Ace and Ohm) |
 | Grand Battle (US) | the 4Kids opening |
 
-- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.166.0 image just made), never its
+- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.167.0 image just made), never its
   source. Its four fingerprints must match. The images are taken apart into `installed/files` (each file once) and deleted.
 - Only `movie/oga2op.sfd` depends on the opening, so `library.compose` puts any opening with any patched game: it writes
   `installed/current.disc`, a list of which file lies where on the disc, which `runtime.c` reads in place of an image.
