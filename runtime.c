@@ -1,4 +1,5 @@
 /* Guest threads (one host stack per OSContext), interrupts and timers. */
+#include <pthread.h>
 #include <setjmp.h>
 #include <time.h>
 #include <unistd.h>
@@ -195,11 +196,35 @@ void startup_hide(int on) {
     }
     done = 1;
     gx_drain();                              /* the renderer has passed the last hidden frame */
+#ifdef _WIN32
+    extern int window_up;                    /* no sound before there is a window */
+    for (int i = 0; i < 3000 && !__atomic_load_n(&window_up, __ATOMIC_ACQUIRE); i++) plat_sleep_us(1000);
+#endif
     hidden = 0;
     realtime = 1;
     uint64_t now = host_ticks();             /* the guest clock ran ahead: go on from there */
     if (timebase > now) host_base += timebase - now;
     printf("[host] memory card read in %.1f s of game time\n", (timebase - hidden_from) / 40500000.0);
+}
+/* The menu's Pause: the game stands still after a finished frame, and its clock with it.  A setting or screenshot that waits for a
+   frame gets a few, `pause_steps` is the menu's "Next frame". */
+int paused, pause_steps;
+int gpu_waiting(void);
+void read_launcher(void);
+void pause_here(void) {
+#ifdef _WIN32
+    static int run;
+    if (!__atomic_load_n(&paused, __ATOMIC_RELAXED) || !realtime || hidden) { run = 0; return; }
+    if (run > 0 && --run > 0) return;
+    uint64_t before = host_ticks();
+    while (__atomic_load_n(&paused, __ATOMIC_RELAXED)) {
+        read_launcher();                     /* its settings, and Stop */
+        if (__atomic_exchange_n(&pause_steps, 0, __ATOMIC_RELAXED)) { run = 1; break; }
+        if (gpu_waiting()) { run = 4; break; }
+        plat_sleep_us(5000);
+    }
+    host_base -= host_ticks() - before;
+#endif
 }
 void gx_pump(void);
 void gpu_events(void);
@@ -208,13 +233,17 @@ void gpu_events(void);
 #define RETRACE_TICKS 675000                 /* 60 Hz */
 /* The audio interface plays the buffer the game gave it and interrupts when it needs the next one. */
 void audio_play(uint32_t addr);
-static uint64_t next_audio;
+static uint64_t next_audio, last_audio;
 static void audio_poll(void) {
     uint32_t ctl = mmio[0x5036] << 8 | mmio[0x5037];
     if (!(ctl & 0x8000)) { next_audio = 0; return; }
     if (next_audio && timebase < next_audio) return;
+    if (pending >> 5 & 1) return;            /* the game has not seen the last interrupt: its buffer is still the old one.  Wait, then
+                                                catch up; playing it again was a click and lost a block (5 ms) of sound */
     uint64_t period = (ctl & 0x7fff) * 32ull * 40500000 / 128000;
-    if (!next_audio || next_audio + 8 * period < timebase) next_audio = timebase;
+    if (timebase - last_audio < period * 2 / 3) return;      /* catch up gently: all at once outruns the game's music decoder */
+    last_audio = timebase;
+    if (!next_audio || next_audio + 30 * period < timebase) next_audio = timebase;     /* 150 ms behind: give up */
     next_audio += period;
     audio_play(mmio[0x5030] << 24 | mmio[0x5031] << 16 | mmio[0x5032] << 8 | mmio[0x5033]);
     mmio[0x500b] |= 0x08;                    /* DSP control: audio DMA interrupt */
@@ -274,13 +303,15 @@ static uint32_t di(int off) { return (uint32_t)mmio[off] << 24 | mmio[off + 1] <
 static void di_set(int off, uint32_t v) { for (int i = 0; i < 4; i++) mmio[off + i] = v >> (24 - 8 * i); }
 
 typedef struct { uint64_t at; uint32_t size, from; FILE* f; } Piece;
-static Piece piece[32];
+static Piece* piece;                         /* in the order of their places */
 static int pieces;
 
 static int disc_read(uint8_t* to, uint64_t off, uint32_t len) {
     if (!pieces) return disc && !fseek(disc, (long)off, SEEK_SET) && fread(to, 1, len, disc) == len;
     memset(to, 0, len);                      /* between two files there is nothing */
-    for (int i = 0; i < pieces; i++) {
+    int lo = 0, hi = pieces;                 /* the first that ends after `off` */
+    while (lo < hi) { int m = (lo + hi) / 2; if (piece[m].at + piece[m].size > off) hi = m; else lo = m + 1; }
+    for (int i = lo; i < pieces && piece[i].at < off + len; i++) {
         Piece* p = &piece[i];
         uint64_t a = off > p->at ? off : p->at, b = off + len < p->at + p->size ? off + len : p->at + p->size;
         if (a >= b) continue;
@@ -292,11 +323,17 @@ static int disc_read(uint8_t* to, uint64_t off, uint32_t len) {
 static void disc_list(void) {
     char line[512], name[400];
     unsigned long long at;
+    static struct { char name[400]; FILE* f; } open_files[64];       /* many pieces lie in the same few files */
+    int room = 0;
     rewind(disc);
     if (!fgets(line, sizeof line, disc) || strncmp(line, "GA+ disc 1", 10)) return;      /* an ordinary image */
     while (fgets(line, sizeof line, disc)) {
         Piece p = {0};
-        if (pieces == 32 || sscanf(line, "%llu %u %u %399[^\r\n]", &at, &p.size, &p.from, name) != 4 || !(p.f = fopen(name, "rb"))) {
+        int k = 0, ok = sscanf(line, "%llu %u %u %399[^\r\n]", &at, &p.size, &p.from, name) == 4 && (!pieces || at >= piece[pieces - 1].at + piece[pieces - 1].size);
+        while (ok && k < 64 && open_files[k].f && strcmp(open_files[k].name, name)) k++;
+        if (ok && k < 64 && !open_files[k].f) { strcpy(open_files[k].name, name); open_files[k].f = fopen(name, "rb"); }
+        if (pieces == room) piece = realloc(piece, (room = room * 2 + 64) * sizeof *piece);
+        if (!ok || !piece || k == 64 || !(p.f = open_files[k].f)) {
             printf("STOPPED: an installed game file is missing: %s", line);
             exit(2);
         }
@@ -305,13 +342,51 @@ static void disc_list(void) {
     }
 }
 
+/* Reads happen on a thread of their own while playing: a drive that takes its time would hold up the game, and with it the sound. */
+static struct { uint8_t* to; uint64_t off; uint32_t len; int state, ok; } job;       /* state: 0 none, 1 reading, 2 finished */
+static pthread_mutex_t job_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t job_new = PTHREAD_COND_INITIALIZER;
+static void* disc_reader(void* unused) {
+    (void)unused;
+    pthread_mutex_lock(&job_mu);
+    for (;;) {
+        while (job.state != 1) pthread_cond_wait(&job_new, &job_mu);
+        pthread_mutex_unlock(&job_mu);
+        int ok = disc_read(job.to, job.off, job.len);
+        pthread_mutex_lock(&job_mu);
+        job.ok = ok;
+        job.state = 2;
+    }
+    return 0;
+}
+/* 1 read, 0 failed, -1 not finished yet */
+static int disc_fetch(uint8_t* to, uint64_t off, uint32_t len) {
+    static int thread;
+    if (!thread) {
+        pthread_t t;
+        thread = realtime && !pthread_create(&t, 0, disc_reader, 0) ? 1 : realtime ? 2 : 0;
+    }
+    pthread_mutex_lock(&job_mu);
+    int state = job.state, ok = job.ok;
+    if (state == 2) job.state = 0;
+    else if (!state && thread == 1 && realtime) {
+        job.to = to, job.off = off, job.len = len, job.state = 1;
+        pthread_cond_signal(&job_new);
+        state = 1;
+    }
+    pthread_mutex_unlock(&job_mu);
+    return state == 2 ? ok : state ? -1 : disc_read(to, off, len);
+}
+
 static void disc_poll(void) {
     if (!(di(0x601c) & 1)) return;           /* no transfer started */
     uint32_t cmd = di(0x6008), dst = di(0x6014) & 0x03ffffff, len = di(0x6018);
     if (cmd >> 24 == 0xa8) {                 /* read */
         uint64_t off = (uint64_t)di(0x600c) << 2;
         len = di(0x6010);
-        if (dst + len > RAM_SIZE || !disc_read(ram + dst, off, len))
+        int got = dst + len > RAM_SIZE ? 0 : disc_fetch(ram + dst, off, len);
+        if (got < 0) return;                 /* still reading */
+        if (!got)
             trap(cpu_ptr, (uint32_t)off, "disc read failed");
         if (getenv("DISCLOG")) printf("[disc] frame %lu: %u bytes at %#llx\n", stat_frames, len, (unsigned long long)off);
         stat_reads++;

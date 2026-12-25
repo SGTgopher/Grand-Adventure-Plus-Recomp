@@ -24,21 +24,26 @@ card; time is counted in polls, not real time (frames run far faster than 60 per
 
 ## Games: stock or Grand Adventure+
 
-The program carries no game code or data. On the launcher's Games/Saves tab you point at your own discs; each is checked at once
+The program carries no game code or data. On the launcher's Discs tab you point at your own discs; each is checked at once
 (game, version, main.dol, size) and Install takes in everything the correct discs allow (`library.py`):
 
 | Disc | Adds |
 |---|---|
 | Grand Adventure (US) | the stock game; needed for everything else |
-| Grand Battle! Rush (Japan) | 0.168.0 with Japanese or English voices, the Rush opening |
-| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.168.1 (Japanese voices include Ace and Ohm) |
+| Grand Battle! Rush (Japan) | 0.169.0 with Japanese or English voices, the Rush opening |
+| Grand Battle! 3 (Japan), with Rush | Saving Ace 0.169.1 (Japanese voices include Ace and Ohm) |
 | Grand Battle (US) | the 4Kids opening |
 
-- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.168.0 image just made), never its
+- The packaged patcher is run once per edition and voice (Saving Ace as an upgrade of the 0.169.0 image just made), never its
   source. Its four fingerprints must match. The images are taken apart into `installed/files` (each file once) and deleted.
+- Grand Adventure+'s two big files are mostly the stock game's: `library.share` keeps only what is new in them, in one shared file, and a list of
+  pieces (`pieces.py`; at most a few hundred a file, every md5 checked before the whole file goes). 4.3 GB become 1.5. Older installs are
+  converted when their program is made again.
 - Only `movie/oga2op.sfd` depends on the opening, so `library.compose` puts any opening with any patched game: it writes
   `installed/current.disc`, a list of which file lies where on the disc, which `runtime.c` reads in place of an image.
-- main.dol differs between Japanese and English voices only; `gamesetup.py` translates and compiles it into `builds/<code>/`.
+- All installed versions become one program, `builds/game` (`gamesetup.build`). `lift.py` translates every main.dol; a function they share is written
+  once, one that differs (about 200 of 9,700) once for each version, and `variant` picks at the start. Japanese and English voices differ
+  in data only. Code that did not change is not compiled again.
 - The save data is the same in every build, only its game code differs (GOQE stock, GOXE Grand Adventure+): `memcard.fit` gives
   the save on the active card the code of the build being started. A card holding one save for each asks which to use.
 - `"GA+ Recomp.exe" --install` presses Install at once; `--play` starts the game chosen last.
@@ -47,7 +52,7 @@ The program carries no game code or data. On the launcher's Games/Saves tab you 
   follows those branches, so hook code becomes part of the function it patches.
 - `python -I package.py` copies the program, the exe and the packaged patcher into `dist/GA+ Recomp`.
 - Needed on the PC: Windows, and MinGW gcc in `mingw64` beside the program or in `Tools/mingw/mingw64` (WinLibs GCC 16.2.0,
-  not copied by `package.py`): the game is then a Windows program, `builds/<code>/boot.exe`. Without it the older way is
+  not copied by `package.py`): the game is then a Windows program, `builds/game/boot.exe`. Without it the older way is
   used: WSL (Ubuntu-24.04) with gcc and the GL and X11 libraries WSLg provides, at most 60 pictures a second.
 - Function names and the host code's addresses come from the stock US game; other releases of the game will not work.
 
@@ -73,7 +78,8 @@ the frame rate cap, starts the chosen game, plays its sound and forwards gamepad
 - `gpu.c`   live window (X11 + OpenGL through WSLg on the graphics card): C version of `render.py`, plus basic lighting,
   culling, copies to texture, draw batching and widescreen.  `input.c`  controller 1.  `run.sh`  starts the built game.
 - Display: full screen widescreen (checked at 3440x1440), full screen 4:3, or a window in 4:3, 16:9 or 21:9 (`WINDOW=1280x720 WIDE=1`). Widescreen shows more 3D at the
-  sides and keeps 2D in the 4:3 middle; full-width draws are stretched. The Widescreen setting in Grand Adventure+'s own
+  sides and keeps 2D in the 4:3 middle; full-width draws are stretched. Exceptions in `draw()` (gpu.c): the sky-colour strips reach out to the sides, weather
+  sheets in front of the camera are widened, the captains' bar keeps its place and only its ends go on, a long help line stays 4:3. The Widescreen setting in Grand Adventure+'s own
   Options (Off / 3D / 3D+2D on a console) is changed for the PC by `own_widescreen` in `lift.py`: it no longer squeezes anything and
   offers Off / On, where On stretches the 2D over the whole width (`hle_thunk_FUN_80411aa8` in `hle.c`, `spread` in `gpu.c`).
   Its help line reads "Stretch 2D elements." (`helpline.py` cuts the letters from the player's installed game into `installed/helpline.bin`,
@@ -106,6 +112,9 @@ or is closed while it is not responding (`crash_log` in `launcher.py`). `boot.c`
 
 Game threads run on 64 host stacks. A thread that has ended gives its place back in `thread_savepoint` (`runtime.c`); loading and saving start
 threads at ever new addresses. The game thread naps while nothing is runnable, but never inside an interrupt: that starved the sound while saving.
+A sound buffer is played only after the game has seen the interrupt for the last one (never twice), and up to 150 ms is caught up (gently: the music decoder must keep pace) after a
+slow moment. Disc reads run on their own thread. `speaker.py` keeps 80-100 ms waiting and adds or drops one sample a block to follow the
+sound card's clock.
 
 ## The compiler
 `package.py` puts a small part of the winlibs GCC (about 80 MB of 950) into the package as `mingw64/`: it asks the compiler which programs,
@@ -114,7 +123,7 @@ with 64-bit Windows 10 or 11 but the player's discs. The assembler and linker on
 `gamesetup.folder_trouble` refuses other folders with a message. Licences: `mingw64/NOTICE.txt`, `gpl.7`.
 
 ## Save files
-The Games/Saves tab keeps up to five named save files in `saves/` (New, Import, Rename, Delete); a new player gets "Save 1"
+The Saves tab keeps up to five named save files in `saves/` (New, Import, Rename, Delete); a new player gets "Save 1"
 at once. The first added is on top and is the
 default until another is picked; the last pick is remembered. The selected one is in slot A at the next Play. They are ordinary raw memory card images, so a Dolphin
 `MemoryCardA.USA.raw` can be imported (the copy is used, the original stays as it was). Importing a single save (`.gci`)
@@ -122,27 +131,53 @@ makes a new file that holds just that save. A deleted one is moved to `saves/del
 
 At the start the game reads the card out of sight (`AUTOLOAD=1`, `startup_hide` in `runtime.c`): that step (`fn_8016CC40`,
 mode 3 step 0) runs unpaced, without picture or sound, and its "no save, cancel load?" is answered Yes in `input.c`. If it is
-not through after 40 s of game time it is shown after all.
+not through after 40 s of game time it is shown after all. The menu sound of that answer would ring on into the opening: voices that
+play in the unseen part stay silent until they end (`silenced` in `audio.c`). The game goes on only when the window has shown its first,
+black picture (`window_up`), so no sound comes before there is a window.
+
+Opening movie "None" (`INTRO=0`): `hle_fn_8016CC40` puts a step that has already ended in the movie's place, with the movie's own
+ending, which sends the game to the title. The title's idle timer, which would show the movie again, starts the title over.
 
 ## Developer credits
-The Play tab's tick (`LOGOS`) works in any build. The logos are always 4:3; their background colour fills the sides (`only43` in
+The Play tab's choice (`LOGOS`) works in any build. The logos are always 4:3; their background colour fills the sides (`only43` in
 `gpu.c`). The opening movie is always 4:3 too, with black sides. The patcher takes the logos out by cutting their timers and brightness in 24
 instructions (`LOGOS_CUT` in `lift.py`); those are compiled both ways, the full ones read from the installed stock game.
 
 ## Frame rates above 60
 
-Launcher: "Set frame cap (increases latency above 60)" enables the cap list: 30 and 60 use the game's own pictures, the ones under
-"Generated frames" add in-between pictures. Unticked (the default), the game's own 60 are shown.
-Every choice on the Play tab is remembered as soon as it is made (`launcher.json`).
+Launcher: Frame rate on the Graphics tab. 30 and 60 (the default) use the game's own pictures, higher ones add in-between pictures.
+Every choice is remembered as soon as it is made (`launcher.json`).
 
 The game always runs its logic 60 times a second. With a cap above 60 (native Windows build only) `interp.h` records each
 game frame's transformed vertices, states, copies and clears, and a drawing thread replays the newest one at the monitor's
 pace with every vertex part of the way from where the same draw had it the frame before.
+- The vertex shader does that (`card_blends`): the card gets each game frame's vertices once and, per vertex, the place of its partner
+  in the frame before, which it still has as a buffer texture. Needs OpenGL 3.1; `CARD_BLEND=0`, or a card without it, uses the
+  processor as before (`blended`). Same picture either way (compared pixel by pixel). In a fight at 3440x1440, 100 a second,
+  8x, the drawing thread went from about 420 to 130 ms of processor time a second.
+
+## Geometry on the graphics card
+`mesh.h` (needs OpenGL 3.3; `CARD_GEOMETRY=0` or an older card: `draw()` on the processor as before). The game draws about 6,500 short strips
+a frame, in runs inside its display lists; `mesh_run` takes a run as one mesh. Meshes that have not changed for a few frames stay on the
+card unpacked (90 % of the vertices in a fight); the others, mostly the fighters, which the game reshapes itself, are sent each frame. A draw is a mesh and
+a copy of XF memory (matrices, lights, texture generation), now and a frame ago; the vertex shader is `transform()`, `lit()` and the
+blending in one. Vertex data is checked by hash once a frame and again after every copy to texture: fighters are reshaped between their shadow and
+themselves. 2D, single quads, geometry written into the stream and the weather sheets stay in `draw()`, whose widescreen rules read finished positions.
+With it every frame is recorded first, also at 60 (`RECORDS`). `MESHLOG=1` prints counts. Checked by recording the same frame both ways in one run and
+comparing the pictures, with and without in-between ones.
 - Draws are paired by textures, state and vertex indices, in order; geometry written straight into the stream (sprites,
   particles) by textures, size and order. Unpaired draws, and those that jump more than 1/8 of the screen, are not blended.
   A stored mesh counts as jumped only if every corner did: neighbouring floor strips must be blended alike or gaps open.
 - The picture is one game frame (17 ms) later than at 60. Texture animations step at 60; text and menus that move blend.
 - `FPS` cap (0 = monitor), `plat_win.c` window, fibers and pipes. The WSLg window never showed more than about 50 a second.
+
+## Settings while playing, and the menu
+The launcher sends `S scale wide w h full aa fps show counter look volume` on the game's input (`settings_now` in `launcher.py`); `gpu_settings` takes it and
+`settings_apply` changes over at the end of a frame, while the drawing and showing threads pause. `RECOLOUR` and `TEXTURES` are always given, `LOOK` says
+whether they show. Version, voices, opening movie, credits and save file are read at the start only.
+The window has a thread of its own (`plat_win.c`), so an open menu or a dragged window does not stop the game. In full screen the menu lies in a second
+window; while it shows, the game's is one row taller than the screen, or the card would show it directly and nothing could lie over it. The menu tells
+the launcher what changed on the game's output: `[set] ...`, `[shot] w h file`, `[open]`, `[restart]`. Pause is `pause_here` in `runtime.c`.
 
 ## Textures
 

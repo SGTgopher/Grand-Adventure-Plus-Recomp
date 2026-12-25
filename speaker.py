@@ -5,6 +5,7 @@ from ctypes import wintypes as W
 
 RATE, CHUNK = 32000, 2560                    # 20 ms of stereo samples
 DONE = 1
+GOAL = 4                                     # blocks kept waiting (80 ms): what a slow moment of the game may use up
 
 
 class Format(C.Structure):
@@ -27,7 +28,8 @@ class Speaker:
         if error:
             raise OSError(f'waveOutOpen failed ({error})')
         self.queue = collections.deque()
-        self.played = self.dropped = 0
+        self.played = self.dropped = self.dry = 0
+        self.depth = float(GOAL)
 
     def _queue(self, data):
         buf = C.create_string_buffer(data, len(data))
@@ -47,7 +49,16 @@ class Speaker:
             self.dropped += 1
             return
         if not self.queue:                   # ran dry: leave a little slack before starting again
-            self._queue(bytes(CHUNK * 3))
+            self.dry += self.played > 0
+            self.depth = float(GOAL)
+            self._queue(bytes(CHUNK * GOAL))
+        self.depth += (len(self.queue) - self.depth) / 50        # over about a second
+        # The PC's clock and the sound card's never agree exactly: one sample more or less in a block (0.16 %, not heard)
+        # keeps the store from slowly running empty (a gap) or full (a skip).
+        if self.depth < GOAL:
+            data += data[-4:]
+        elif self.depth > GOAL + 1 and len(data) > 4:
+            data = data[:-4]
         self._queue(bytes(len(data)) if self.mute else data)
         self.played += 1
 

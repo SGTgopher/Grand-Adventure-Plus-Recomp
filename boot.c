@@ -60,7 +60,8 @@ static void* watch(void* unused) {
     int still = 0;
     for (;; plat_sleep_us(500000)) {
         unsigned long now = __atomic_load_n(&stat_frames, __ATOMIC_RELAXED);
-        if (now != last) {
+        extern int paused;
+        if (now != last || paused) {
             if (still >= 20) printf("[host] going on again\n");
             last = now;
             still = 0;
@@ -109,7 +110,9 @@ static void load_dol(const char* path) {
     }
 }
 
+int variant;
 int main(int argc, char** argv) {
+    if (getenv("VARIANT")) variant = atoi(getenv("VARIANT"));
 #ifdef _WIN32
     plat_init();
     setvbuf(stdout, 0, _IONBF, 0);

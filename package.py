@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gamesetup, library
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FILES = ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', *gamesetup.SOURCES, *gamesetup.HEADERS, 'run.sh', 'gamesetup.py', 'library.py', 'games_ui.py', 'look.py', 'gui_art.py', 'memcard.py',
+FILES = ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', *gamesetup.SOURCES, *gamesetup.HEADERS, 'run.sh', 'gamesetup.py', 'library.py', 'pieces.py', 'games_ui.py', 'look.py', 'gui_art.py', 'memcard.py',
          'launcher.py', 'gcadapter.py', 'speaker.py', 'sharp.py', 'helpline.py', 'Play.bat', 'README.md', 'TECHNICAL.md',
          'build_exe.py', 'GA_Recomp.ico', 'GA_Game.ico']
 

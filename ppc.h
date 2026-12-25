@@ -28,6 +28,7 @@ extern uint32_t trace_ring[1 << 20], trace_n;     /* addresses of the last funct
 #include "devices.h"
 extern uint64_t timebase;
 extern uint32_t poll_count;
+extern int variant;                          /* which of the game versions in this program runs (lift.py) */
 extern int show_logos, hidden;                /* startup choices, see runtime.c */
 void guest_poll(CPU* c);
 #include <setjmp.h>

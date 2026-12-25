@@ -2,14 +2,14 @@
 
 installed/index.json    what is there
 installed/files/        every disc file, once, named after its contents
-installed/stock/ ...    program and file table of each game: stock, two_jp, two_en (0.168.0), ace_jp, ace_en (Saving Ace 0.168.1)
+installed/stock/ ...    program and file table of each game: stock, two_jp, two_en (0.169.0), ace_jp, ace_en (Saving Ace 0.169.1)
 installed/current.*     the disc made up for the game being played: a list of which file lies where (disc_open in runtime.c)
 
 A file that several games share is kept once.  The opening is one file on the disc and nothing else depends on it, so any
 opening goes with any patched game.  Only the packaged patcher is run, never its source."""
 import glob, hashlib, json, os, re, shutil, struct, subprocess, time, zlib
 
-import gamesetup
+import gamesetup, pieces
 import helpline
 
 HERE = gamesetup.HERE
@@ -129,7 +129,7 @@ def patcher():
 
 
 def number(edition):
-    """'0.168.0' / '0.168.1': of the installed game, else of the patcher"""
+    """'0.169.0' / '0.169.1': of the installed game, else of the patcher"""
     made = [g['number'] for k, g in index()['games'].items() if k.startswith(edition + '_')]
     return min(made) if made else patcher_number(edition)
 
@@ -193,8 +193,22 @@ def save(content):
     os.replace(INDEX + '.new', INDEX)
 
 
+def size_of(name):
+    try:
+        return os.path.getsize(os.path.join(ROOT, name))
+    except OSError:
+        return -1
+
+
+def parts(content, name, size):
+    """where a file's bytes lie: [[name in installed/, place, size], ...].  One that is kept once with others has several (pieces.py)"""
+    return content.get('pieces', {}).get(name) or [[name, 0, size]]
+
+
 def there(files):
-    return all(os.path.exists(os.path.join(ROOT, name)) and os.path.getsize(os.path.join(ROOT, name)) == size for name, size, _ in files.values())
+    content = index()
+    return all(size_of(name) == size or name in content.get('pieces', {}) and all(size_of(n) >= at + s for n, at, s in parts(content, name, size))
+               for name, size, _ in files.values())
 
 
 def game_key(edition, voice):
@@ -210,7 +224,7 @@ def have_game(edition, voice=None):
 
 def have_intro(intro):
     entry = index()['intros'].get(intro)
-    return have_game('stock') if intro == 'ga' else bool(entry) and there({'': entry})
+    return have_game('stock') if intro in ('ga', 'none') else bool(entry) and there({'': entry})
 
 
 def current(edition, voice):
@@ -223,7 +237,7 @@ def plan(good):
     steps = [('stock', None)] if 'en' in good and not have_game('stock') else []
     steps += [('intro', i) for i, (disc, _, _) in INTROS.items() if disc in good and not have_intro(i)]
     if patcher() and ('en' in good or have_game('stock')):
-        for voice in VOICES:                                 # Saving Ace is made from 0.168.0 with the same voices
+        for voice in VOICES:                                 # Saving Ace is made from 0.169.0 with the same voices
             two = current('two', voice)
             if 'jp' in good and not two:
                 steps.append(('two', voice))
@@ -309,10 +323,10 @@ def image(key):
         for at, data in ((0, head), (0x440, system), (dol_at, dol), (fst_at, fst)):
             f.seek(at)
             f.write(data)
-        for at, _, name in places:
+        for at, size, name in places:
             f.seek(at)
-            with open(os.path.join(ROOT, name), 'rb') as g:
-                shutil.copyfileobj(g, f, 1 << 22)
+            for data in pieces.read(ROOT, parts(content, name, size)):
+                f.write(data)
         f.truncate(FULL)
     return target
 
@@ -321,9 +335,45 @@ def tidy():
     """drop files no installed game uses any more (left by an update or an interrupted install)"""
     content, folder = index(), os.path.join(ROOT, 'files')
     used = {v[0] for g in content['games'].values() for v in g['files'].values()} | {v[0] for v in content['intros'].values()}
+    shared = content.get('pieces', {})
+    used = {n for name in used for n, _, _ in shared.get(name, [[name, 0, 0]])}
     for name in os.listdir(folder) if os.path.isdir(folder) else ():
         if f'files/{name}' not in used:
             os.remove(os.path.join(folder, name))
+
+
+def share(say=print):
+    """keep what the installed games have in common once: Grand Adventure+'s big files become lists of pieces of the stock
+    game's and of one more file that holds what is new in them (4.3 GB become 1.5)"""
+    content = index()
+    stock = content['games'].get('stock', {}).get('files', {})
+    big = sorted({tuple(v) for k, g in content['games'].items() if k != 'stock' for p, v in g['files'].items()
+                  if p in ('oga2.apf', 'oga_bgm.afs') and v[0] != stock.get(p, [''])[0]})
+    known = content.get('pieces', {})
+    if not stock or not big or all(name in known for name, _, _ in big):
+        return
+    say('Keeping what the games share only once...')
+    for name, size, _ in big:
+        if size_of(name) != size:                            # shared before: whole again for a moment
+            with open(os.path.join(ROOT, name), 'wb') as f:
+                f.writelines(pieces.read(ROOT, parts(content, name, size)))
+    pool = f'files/shared_{time.strftime("%Y%m%d_%H%M%S")}.bin'
+    store = pieces.Store(ROOT, pool)
+    try:
+        for path in ('oga2.apf', 'oga_bgm.afs'):
+            store.base(stock[path][0])
+        made = {name: store.add(name) for name, _, _ in big}
+    finally:
+        store.close()
+    for name, _, md5 in big:                                 # the whole files go only when the pieces are proven
+        if pieces.md5(ROOT, made[name]) != md5:
+            os.remove(os.path.join(ROOT, pool))
+            raise ValueError(f'{name} could not be put together again; it is kept whole')
+    content['pieces'] = made
+    save(content)
+    for name, _, _ in big:
+        os.remove(os.path.join(ROOT, name))
+    tidy()
 
 
 def install(steps, discs, say=print, step=lambda text: None, started=lambda process: None):
@@ -367,14 +417,21 @@ def install(steps, discs, say=print, step=lambda text: None, started=lambda proc
                 entry = keep(f'{kind}_{what}', out, skip=[OPENING])
                 os.remove(out)
                 entry.update(number=patcher_number(kind), patcher=patcher_mark())
-            with open(os.path.join(ROOT, game_key(kind, what), 'main.dol'), 'rb') as f:
-                gamesetup.build(entry['code'], f.read(), os.path.join(ROOT, 'stock', 'main.dol'), say)
             content['games'][game_key(kind, what)] = entry
             save(content)
+        step('Making the game program')
+        build(say)
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
         tidy()
     say('Installed. The discs are not needed to play.')
+
+
+def build(say=print):
+    """the program for everything that is installed"""
+    share(say)
+    games = index()['games']
+    gamesetup.build({g['code']: os.path.join(ROOT, k, 'main.dol') for k, g in games.items()}, os.path.join(ROOT, 'stock', 'main.dol'), say)
 
 
 # ---- playing
@@ -397,14 +454,15 @@ def compose(edition, voice, intro):
     game = content['games'][key]
     files = dict(game['files'])
     if edition != 'stock':
-        files[OPENING] = content['games']['stock']['files'][OPENING] if intro == 'ga' else content['intros'][intro]
+        files[OPENING] = content['games']['stock']['files'][OPENING] if intro in ('ga', 'none') else content['intros'][intro]
     with open(os.path.join(ROOT, key, 'head.bin'), 'rb') as f:
         head = bytearray(f.read())
     fst_at = 0x8000
     fst, places = layout(key, files, fst_at)
     struct.pack_into('>3I', head, 0x424, fst_at, len(fst), len(fst))
     lines = [f'0 {len(head)} 0 installed/current.head', f'{fst_at} {len(fst)} {len(head)} installed/current.head',
-             *(f'{at} {size} 0 installed/{name}' for at, size, name in places)]
+             *(f'{at + sum(p[2] for p in found[:n])} {length} {start} installed/{file}' for at, size, name in places
+               for found in [parts(content, name, size)] for n, (file, start, length) in enumerate(found))]
     with open(os.path.join(ROOT, 'current.head'), 'wb') as f:
         f.write(head + fst)
     with open(os.path.join(ROOT, 'current.disc'), 'w', newline='\n') as f:

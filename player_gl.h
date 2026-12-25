@@ -70,6 +70,8 @@ void glEnable(GLenum), glDisable(GLenum), glDepthFunc(GLenum), glDepthMask(GLboo
 void glBlendFunc(GLenum, GLenum), glFrontFace(GLenum), glCullFace(GLenum), glScissor(GLint, GLint, GLsizei, GLsizei);
 void glClear(GLbitfield), glClearColor(GLfloat, GLfloat, GLfloat, GLfloat), glClearDepth(double), glDrawArrays(GLenum, GLint, GLsizei);
 void glBegin(GLenum), glEnd(void), glTexCoord2f(GLfloat, GLfloat), glVertex2f(GLfloat, GLfloat), glTexEnvi(GLenum, GLenum, GLint);
+void glGetIntegerv(GLenum, GLint*), glGetTexParameteriv(GLenum, GLenum, GLint*);
+void glDrawElements(GLenum, GLsizei, GLenum, const void*);
 void glPixelStorei(GLenum, GLint), glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 
 /* newer functions, fetched at run time */
@@ -94,6 +96,8 @@ void glPixelStorei(GLenum, GLint), glReadPixels(GLint, GLint, GLsizei, GLsizei, 
     F(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) F(void, glGenFramebuffers, (GLsizei, GLuint*)) \
     F(void, glBindFramebuffer, (GLenum, GLuint)) F(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
     F(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint)) F(void, glBlendEquation, (GLenum)) \
+    F(void, glTexBuffer, (GLenum, GLenum, GLuint)) F(void, glUniform1f, (GLint, GLfloat)) F(void, glUniform3iv, (GLint, GLsizei, const GLint*)) F(void, glUniform3fv, (GLint, GLsizei, const GLfloat*)) \
+    F(void, glBufferSubData, (GLenum, long, long, const void*)) F(void, glGenVertexArrays, (GLsizei, GLuint*)) F(void, glBindVertexArray, (GLuint)) F(void, glDeleteFramebuffers, (GLsizei, const GLuint*)) \
     F(void, glBlitFramebuffer, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))
 #define GL_DECL(r, n, a) static r (*n) a;
 GL_FUNCS(GL_DECL)

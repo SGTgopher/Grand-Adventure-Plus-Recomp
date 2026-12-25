@@ -24,6 +24,7 @@ typedef struct {
 } Pic;
 static Pic* pics;
 static int npics, pics_ready, pics_next;
+static int pics_on;                /* the pictures are shown (they stay in memory when they are switched off) */
 static int pic_want[256], pic_nwant;
 static pthread_mutex_t pic_lock = PTHREAD_MUTEX_INITIALIZER;
 

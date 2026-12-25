@@ -13,6 +13,7 @@
 
 #define FRAME 160                        /* samples in 5 ms at 32 kHz */
 extern uint8_t aram[16 << 20];
+int volume = 100;                                /* per cent, the menu's and the launcher's */
 unsigned long stat_dsp, stat_voices, stat_voice_ends, stat_audio_peak;
 
 static uint8_t* at(uint32_t a) { return ram + (a & 0x01ffffff); }
@@ -57,8 +58,29 @@ static int next_sample(Src* s) {
     return v;
 }
 
+/* The menu sounds of the unseen start (its "Cancel load?" is answered in input.c) would ring on into the opening: a voice that
+   plays then stays silent until it ends.  Not the looping ones: those are streams, which the game keeps and fills later. */
+static int silenced(uint32_t pb) {
+    static struct { uint32_t pb; unsigned long seen; } v[64];
+    static int n;
+    if (!hidden && !n) return 0;
+    int i = 0;
+    while (i < n && v[i].pb != pb) i++;
+    if (hidden) {
+        if (g16(pb + 0x6e)) return 0;
+        if (i == n) { if (n == 64) return 0; n++; }
+        v[i].pb = pb, v[i].seen = stat_dsp;
+        return 1;
+    }
+    if (i == n) return 0;
+    if (stat_dsp - v[i].seen <= 1 && g16(pb + 0x0e) == 1) { v[i].seen = stat_dsp; return 1; }
+    v[i] = v[--n];                                   /* it had ended: this is a new sound */
+    return 0;
+}
+
 static void voice(uint32_t pb, int32_t* mix) {
     Src s = { pb };
+    int quiet = silenced(pb);
     uint32_t update = g32(pb + 0x4e);                /* list of (word offset, value), per millisecond */
     for (int ms = 0; ms < 5; ms++) {
         for (int n = g16(pb + 0x44 + 2 * ms); n > 0; n--, update += 4) p16(pb + 2 * g16(update), g16(update + 2));
@@ -77,6 +99,7 @@ static void voice(uint32_t pb, int32_t* mix) {
             for (; frac >= 0x10000; frac -= 0x10000) h0 = h1, h1 = next_sample(&s);
             int x = h0 + (int)(((int64_t)(h1 - h0) * frac) >> 16);
             x = (int)(((int64_t)x * ve) >> 15);
+            if (quiet) x = 0;
             mix[2 * i] += (int)(((int64_t)x * vl) >> 15);
             mix[2 * i + 1] += (int)(((int64_t)x * vr) >> 15);
             ve += dve, vl += dl, vr += dr;
@@ -149,6 +172,7 @@ void audio_play(uint32_t addr) {
         if (a > stat_audio_peak) stat_audio_peak = a;
     }
     if (hidden) return;
-    if (fd >= 0 && write(fd, out, sizeof out) < 0) { }
     if (wav) fwrite(out, sizeof out, 1, wav);
+    if (volume < 100) for (int i = 0; i < 2 * FRAME; i++) out[i] = out[i] * volume / 100;
+    if (fd >= 0 && write(fd, out, sizeof out) < 0) { }
 }

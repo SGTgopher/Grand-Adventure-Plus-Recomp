@@ -1,7 +1,7 @@
 """Launcher for the recompiled game: which disc to play, display settings, controller help, and gamepad pass-through.
 The game is a Windows program of its own (builds/<id>/boot.exe; without the MinGW compiler it is built and run in WSL,
 see run.sh) with its own window; this program starts it, stops it, plays its sound and forwards gamepads to it."""
-import collections, ctypes, glob, json, os, queue, runpy, shlex, subprocess, sys, threading, time, traceback
+import collections, ctypes, glob, json, os, queue, runpy, shlex, subprocess, sys, threading, time, traceback, zlib, struct
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -15,7 +15,7 @@ from speaker import Speaker
 
 HERE = gamesetup.HERE
 SETTINGS = os.path.join(HERE, 'launcher.json')
-VERSION = '0.1.8'
+VERSION = '0.2.0'
 CRASHES = os.path.join(HERE, 'crash_logs')                   # one text file for each crash or freeze, the newest ten
 ICON = os.path.join(HERE, 'GA_Recomp.ico')
 NOWIN = 0x08000000
@@ -34,6 +34,7 @@ CAPS = {**OWN_CAPS, 'Match the monitor': 0, **{str(n): n for n in (75, 90, 100, 
 TEXTURES = {'Stock': '', 'Anime Colors (by Remote_Performer2021)': 'anime_colors.bin'}
 SHARP = 'Anime Colors, sharp (by Remote_Performer2021)'     # the same, with the pictures of his mod where it has them (sharp.py)
 TEXTURES[SHARP] = 'anime_colors.bin'
+VOLUMES = {'Off': 0, '25 %': 25, '50 %': 50, '75 %': 75, '100 %': 100}
 # GameCube button, XInput pad, keyboard
 CONTROLS = [('A', 'A', 'J'), ('B', 'X', 'K'), ('X', 'B', 'L'), ('Y', 'Y', 'I'), ('Z', 'RB', 'H'), ('L / R', 'LT / RT', 'U / O'),
             ('Start', 'Start', 'Enter'), ('Control stick', 'Left stick', 'W A S D'), ('C-stick', 'Right stick', '-'),
@@ -84,6 +85,14 @@ def xinput_state(s):
     return b, stick(s.lx), stick(s.ly), stick(s.rx), stick(s.ry), s.lt * 200 // 255, s.rt * 200 // 255
 
 
+def write_png(name, width, height, pixels):
+    """pixels: RGB, the bottom row first, as the graphics card gives them"""
+    chunk = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = b''.join(b'\0' + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height - 1, -1, -1))
+    with open(name, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows, 6)) + chunk(b'IEND', b''))
+
+
 def pad_lines(xstate, ports):
     """What to tell the game: controller 1 is the XInput pad and the adapter's port 1 together."""
     states = [(0,) * 7 if xstate is None else xstate, *ports[:1]]
@@ -112,57 +121,138 @@ class App:
             saved = {}
         self.saved = saved
         self.busy, self.done, self.child = False, None, None
-        self.reader = None
+        self.reader = self.speaker = None
+        self.asked, self.again = queue.Queue(), False            # what the game's menu wants of the launcher
         look.dress(root)
-        self.window = look.Window(root, (('play', 'Play'), ('games', 'Games/Saves'), ('controller', 'Controller')), self.toggle)
-        f, discs = self.window.page('play'), self.window.page('games')
+        self.window = look.Window(root, (('play', 'Play'), ('graphics', 'Graphics'), ('saves', 'Saves'), ('discs', 'Discs'), ('controller', 'Controller')), self.toggle)
+        f, g = self.window.page('play'), self.window.page('graphics')
         self.play, self.log = self.window.button, self.window.log       # the button says Play, then Stop
         self.play['text'] = 'Play'
-        choosers = ttk.Frame(f)
-        choosers.grid(row=0, column=0, columnspan=2, sticky='w')
-        choosers.columnconfigure(0, minsize=170)
-        f.columnconfigure(0, minsize=170)
-        f.columnconfigure(1, weight=1)
+        for page in (f, g):
+            page.columnconfigure(0, minsize=132)
+            page.columnconfigure(1, weight=1)
         self.vars = {}
-        for row, (key, label, choices, default) in enumerate([
-                ('screen', 'Display', SCREENS, 1), ('res', 'Internal resolution', RESOLUTIONS, 0), ('win', 'Window size', sum(WINDOWS.values(), []), 1),
-                ('fps', 'Frame rate cap', CAPS, 2), ('aa', 'Edge smoothing', SMOOTH, 0), ('counter', 'Frame counter', COUNTERS, 0), ('textures', 'Textures', TEXTURES, 0), ('sound', 'Sound', ('On', 'Off'), 0)]):
-            row += key in ('fps', 'aa', 'counter', 'textures', 'sound')            # below the checkbox
+        for key, choices, default in (('screen', SCREENS, 1), ('res', RESOLUTIONS, 0), ('win', sum(WINDOWS.values(), []), 1), ('fps', CAPS, 2), ('aa', SMOOTH, 0),
+                                      ('counter', COUNTERS, 0), ('textures', TEXTURES, 0), ('sound', VOLUMES, 4)):
             names = [n for n in choices if n != SHARP or sharp.have()]
-            v = tk.StringVar(value=saved.get(key) if saved.get(key) in names else names[default])
-            text = ttk.Label(f, text=label)
-            text.grid(row=row + 1, column=0, sticky='w', pady=2)
-            box = ttk.Combobox(f, textvariable=v, values=names, state='readonly', width=44)
-            box.grid(row=row + 1, column=1, sticky='w', padx=8)
-            box.bind('<<ComboboxSelected>>', lambda e: self.save())
-            self.vars[key] = v
-            if key == 'screen':
-                box.bind('<<ComboboxSelected>>', lambda e: (self.show_sizes(), self.save()))
-            if key == 'win':
-                self.sizebox = box
-                self.show_sizes()
-            if key == 'textures':
-                self.texturebox = box
-                self.addbutton = ttk.Button(f, text='Add full-size mod...', command=self.add_menu)
-                self.addbutton.grid(row=row + 1, column=2, sticky='w')
-            if key == 'fps':
-                self.capwidgets = text, self.cap_menu(f, v, box)
-        self.vars['generate'] = tk.BooleanVar(value=saved.get('generate') is True)      # off until ticked
-        look.tick(tk.Checkbutton, f, text='Set frame cap (increases latency above 60)', variable=self.vars['generate'],
-                  command=lambda: (self.show_cap(), self.save())).grid(row=4, column=0, columnspan=2, sticky='w', pady=2)
-        self.show_cap()
+            self.vars[key] = tk.StringVar(value=saved.get(key) if saved.get(key) in names else names[default])
+        if saved.get('sound') == 'On':
+            self.vars['sound'].set('100 %')
+        self.vars['generate'] = tk.BooleanVar(value=saved.get('generate') is True)      # a cap of your own; without one the game's 60 are shown
+        # stock shows them, the patcher takes them out: until you choose, as the build you had
+        self.vars['logos'] = tk.BooleanVar(value=saved.get('logos', saved.get('build', 'stock') == 'stock') is True)
+        self.rows = {}
+        for n, (key, text, note) in enumerate((
+                ('full', 'Display', ''), ('shape', 'Shape', ''), ('win', 'Window size', ''), ('res', 'Resolution', ''), ('aa', 'Edge smoothing', ''),
+                ('fps', 'Frame rate', 'Above 60, in-between pictures are added: smoother, with slightly more delay.'),
+                ('counter', 'Frame counter', ''), ('sound', 'Sound', ''))):
+            self.rows[key] = look.row(g, n, text, note, pick=lambda v, k=key: self.choose(k, v), explain=self.say)
         self.xinput = load_xinput()
         self.adapter = Adapter()
         self.controller_page(self.window.page('controller'))
-        self.games = Games(self, choosers, discs)
-        # stock shows them, the patcher takes them out: until you choose, as the build you had
-        self.vars['logos'] = tk.BooleanVar(value=saved.get('logos', saved.get('build', 'stock') == 'stock') is True)
-        look.tick(tk.Checkbutton, choosers, text='Show the developer credits before the opening movie', variable=self.vars['logos'],
-                  command=self.save).grid(row=3, column=0, columnspan=2, sticky='w', pady=(3, 0))
+        self.games = Games(self, f, self.window.page('discs'), self.window.page('saves'))
+        self.show_choices()
         if not library.have_game('stock'):
-            self.say('Choose your discs on the Games/Saves tab and press Install. Grand Adventure is needed, the others add to it.')
-            self.window.show('games')
+            self.say('Choose your discs on the Discs tab and press Install. Grand Adventure is needed, the others add to it.')
+            self.window.show('discs')
         self.tick()
+
+    def show_choices(self):
+        """what is chosen on the Graphics page, and the textures on the Play page"""
+        v = {k: x.get() for k, x in self.vars.items()}
+        full, shape = v['screen'].split(', ')
+        plain = lambda names: [(n, str(n), '') for n in names]
+        self.rows['full'].show(plain(('Full screen', 'Window')), full)
+        self.rows['shape'].show([(n, n.capitalize(), '') for n in ('4:3', 'widescreen')] if full == 'Full screen' else plain(WINDOWS), shape)
+        why = '' if full == 'Window' else 'only for a window, full screen uses the whole monitor'
+        self.rows['win'].show([(n, n, why) for n in window_sizes(v['screen'])], v['win'] if full == 'Window' else None)
+        self.rows['res'].show([(n, n.split(' ')[0], '') for n in RESOLUTIONS], v['res'])
+        self.rows['aa'].show(plain(sorted(SMOOTH, key=SMOOTH.get)), v['aa'])
+        cap = v['fps'] if v['generate'] else '60'
+        near = ['30', '60', '100', '120', '144', 'Match the monitor']
+        self.rows['fps'].show([(n, 'Monitor' if n == 'Match the monitor' else n, '') for n in near + [cap] * (cap not in near)] + [('more', 'More...', '')], cap)
+        self.rows['counter'].show(plain(COUNTERS), v['counter'])
+        self.rows['sound'].show(plain(VOLUMES), v['sound'])
+        self.games.rows_play['credits'].show([(True, 'Show', ''), (False, 'Skip', '')], v['logos'], self.games.fixed())
+        self.games.rows_play['textures'].show([('Stock', 'Original', ''), *((n, n.replace(' (by Remote_Performer2021)', ''), '') for n in TEXTURES if n != 'Stock' and n != SHARP),
+            (SHARP, 'Anime Colors, sharp', '') if sharp.have() else ('add', 'Add full-size mod...', '')], v['textures'], self.games.fixed())
+
+    def choose(self, key, value):
+        """a button on the Play or Graphics page was pressed"""
+        full, shape = self.vars['screen'].get().split(', ')
+        if value == 'add':
+            return self.add_menu()
+        if value == 'more':
+            return self.more_caps()
+        if key == 'full':
+            shape = '4:3' if shape == '4:3' else 'widescreen' if value == 'Full screen' else self.saved.get('shape', '16:9')
+            self.vars['screen'].set(f'{value}, {shape}')
+            self.show_sizes()
+        elif key == 'shape':
+            self.vars['screen'].set(f'{full}, {value}')
+            if full == 'Window' and value != '4:3':
+                self.saved['shape'] = value
+            self.show_sizes()
+        elif key == 'fps':
+            self.vars['fps'].set(value)
+            self.vars['generate'].set(value != '60')
+        else:
+            self.vars['logos' if key == 'credits' else key].set(value)
+        self.show_choices()
+        self.save()
+        self.games.later('Developer credits') if key == 'credits' else self.tell_game()
+
+    def settings_now(self):
+        """what the Graphics page and Textures come to, as numbers for the game (gpu.c, Settings)"""
+        s = {k: v.get() for k, v in self.vars.items()}
+        cap, full = CAPS[s['fps']] if s['generate'] else 60, s['screen'].startswith('Full screen')
+        w, h = (0, 0) if full else map(int, s['win'].split(' x '))                      # 0: the screen's own size
+        look = 0 if s['textures'] == 'Stock' else 2 if s['textures'] == SHARP and sharp.have() else 1
+        return {'scale': RESOLUTIONS[s['res']], 'wide': int(not s['screen'].endswith('4:3')), 'w': w, 'h': h, 'full': int(full), 'aa': SMOOTH[s['aa']],
+                'fps': 60 if cap == 30 else cap, 'show': 30 if cap == 30 else 60, 'counter': COUNTERS[s['counter']], 'look': look, 'volume': VOLUMES[s['sound']]}
+
+    def tell_game(self):
+        """a setting changed: the running game takes it over"""
+        if not self.proc:
+            return
+        ctypes.windll.user32.AllowSetForegroundWindow(self.proc.pid)       # full screen comes to the front
+        self.send('S ' + ' '.join(map(str, self.settings_now().values())) + '\n')
+
+    def told_by_game(self, values):
+        """the game's own menu changed a setting: show and remember it"""
+        s = dict(zip(('scale', 'wide', 'w', 'h', 'full', 'aa', 'fps', 'show', 'counter', 'look', 'volume'), values))
+        key = lambda table, value: next((k for k, v in table.items() if v == value), None)
+        size = f'{s["w"]} x {s["h"]}'
+        shape = next((k for k, sizes in WINDOWS.items() if size in sizes), '4:3')
+        new = {'screen': f'Full screen, {"widescreen" if s["wide"] else "4:3"}' if s['full'] else f'Window, {shape}', 'win': None if s['full'] else size,
+               'res': key(RESOLUTIONS, s['scale']), 'aa': key(SMOOTH, s['aa']), 'counter': key(COUNTERS, s['counter']), 'sound': key(VOLUMES, s['volume']),
+               'fps': key(CAPS, 30 if s['show'] == 30 else s['fps']), 'textures': list(TEXTURES)[s['look']]}
+        for k, value in new.items():
+            if value:
+                self.vars[k].set(value)
+        self.vars['generate'].set(new['fps'] != '60')
+        if s['full']:
+            self.show_sizes()
+        self.show_choices()
+        self.save()
+
+    def picture(self, words):
+        """the game left a picture's bytes in screenshots/: make a PNG of it (its own thread)"""
+        width, height, name = int(words[0]), int(words[1]), os.path.join(HERE, words[2])
+        try:
+            with open(name, 'rb') as f:
+                pixels = f.read()
+            write_png(name + '.png', width, height, pixels)
+            os.remove(name)
+            self.lines.put(f'Screenshot saved: screenshots\\{os.path.basename(name)}.png')
+        except OSError as error:
+            self.lines.put(f'The screenshot could not be saved: {error}')
+
+    def more_caps(self):
+        menu, at = tk.Menu(self.root, tearoff=False), self.rows['fps']
+        for name in CAPS:
+            menu.add_command(label=name, command=lambda n=name: self.choose('fps', n))
+        menu.tk_popup(at.winfo_rootx() + at.winfo_width() - 80, at.winfo_rooty() + at.winfo_height())
 
     def add_menu(self):
         """the texture mod itself: the file as downloaded, or its folder"""
@@ -172,12 +262,13 @@ class App:
             filetypes=[('Archives', '*.rar *.zip *.7z'), ('All files', '*.*')])))
         menu.add_command(label='Choose the unpacked folder...', command=lambda: self.add_sharp(filedialog.askdirectory(
             parent=self.root, title="Remote_Performer2021's One Piece Grand Adventure Texture Mod", mustexist=True)))
-        menu.tk_popup(self.addbutton.winfo_rootx(), self.addbutton.winfo_rooty() + self.addbutton.winfo_height())
+        at = self.games.rows_play['textures']
+        menu.tk_popup(at.winfo_rootx(), at.winfo_rooty() + at.winfo_height())
 
     def add_sharp(self, source):
         def then():
-            self.texturebox['values'] = list(TEXTURES)
             self.vars['textures'].set(SHARP)
+            self.show_choices()
             self.save()
 
         if source:
@@ -199,26 +290,9 @@ class App:
             'only one program can use the adapter. For the keyboard, click the game window first.')).grid(
             row=3 + len(CONTROLS), column=0, columnspan=3, sticky='w', pady=(12, 0))
 
-    def cap_menu(self, f, var, box):
-        """a menu in place of the box: a box cannot hold a heading that is not a choice"""
-        holder = ttk.Frame(f, width=box.winfo_reqwidth(), height=box.winfo_reqheight())
-        holder.grid(**box.grid_info())
-        holder.pack_propagate(False)
-        box.destroy()
-        button = ttk.Menubutton(holder, textvariable=var, style='Field.TMenubutton')
-        button.pack(fill='both', expand=True)
-        menu = button['menu'] = tk.Menu(button, tearoff=False, disabledforeground=look.INK2)
-        self.capmenu = menu
-        for name in CAPS:
-            if name not in OWN_CAPS and menu.entrycget('end', 'label') in OWN_CAPS:
-                menu.add_command(label='Generated frames', state='disabled', font=look.FONT_B)
-            menu.add_radiobutton(label=name, value=name, variable=var, command=self.save)
-        return button
-
     def show_sizes(self):
         """the sizes of the chosen window shape; changing the shape keeps small, medium or large, if the screen has room for it"""
         sizes, now = window_sizes(self.vars['screen'].get()), self.vars['win'].get()
-        self.sizebox['values'] = sizes
         if now not in sizes:
             at = next(group.index(now) for group in WINDOWS.values() if now in group)
             metric = ctypes.windll.user32.GetSystemMetrics
@@ -226,12 +300,6 @@ class App:
             while at and any(int(n) > most for n, most in zip(sizes[at].split(' x '), room)):
                 at -= 1
             self.vars['win'].set(sizes[at])
-
-    def show_cap(self):
-        """without a cap of your own the game's 60 are shown"""
-        text, box = self.capwidgets
-        on = self.vars['generate'].get()
-        text['state'], box['state'] = ('normal', 'normal') if on else ('disabled', 'disabled')
 
     def save(self):
         self.saved.update({k: v.get() for k, v in self.vars.items()})
@@ -279,47 +347,47 @@ class App:
             self.say(f'STOPPED: save file: {error}')
             return
         self.save()
-        cap = CAPS[s['fps']] if s['generate'] else 60
-        env = {'PLAY': '1', 'SCALE': RESOLUTIONS[s['res']], 'WINDOW': s['win'].replace(' ', ''), 'AA': SMOOTH[s['aa']], 'FPS': 60 if cap == 30 else cap,
-               'SHOW_FPS': 30 if cap == 30 else 60, 'LOGOS': int(s['logos']), 'AUTOLOAD': 1,
-               'COUNTER': COUNTERS[s['counter']]}
+        now = self.settings_now()
+        env = {'PLAY': '1', 'SCALE': now['scale'], 'WINDOW': s['win'].replace(' ', ''), 'WIDE': now['wide'], 'AA': now['aa'], 'FPS': now['fps'],
+               'SHOW_FPS': now['show'], 'COUNTER': now['counter'], 'LOOK': now['look'], 'VOLUME': now['volume'], 'LOGOS': int(s['logos']), 'AUTOLOAD': 1,
+               'INTRO': int(self.games.vars['intro'].get() != 'none')}
         help_line = library.help_line()
         if help_line:
             env['HELPLINE'] = help_line
-        if TEXTURES[s['textures']]:
-            file = 'textures/' + TEXTURES[s['textures']]
-            if os.path.isfile(os.path.join(HERE, file)):
-                env['RECOLOUR'] = file
-                env['RECOLOUR_STOCK'] = int(self.games.vars['build'].get() == 'stock')      # Grand Adventure+ keeps its own look for some
-            if s['textures'] == SHARP and sharp.have():
-                env['TEXTURES'] = sharp.folders(self.games.vars['build'].get() == 'stock')
-            if 'RECOLOUR' not in env:
-                self.say(f'The file {file} is missing: playing with the stock textures.')
+        # the game is always told where they are, so that they can be switched on later; LOOK says whether they show now
+        stock, file = self.games.vars['build'].get() == 'stock', 'textures/' + TEXTURES[SHARP]
+        if os.path.isfile(os.path.join(HERE, file)):
+            env['RECOLOUR'] = file
+            env['RECOLOUR_STOCK'] = int(stock)               # Grand Adventure+ keeps its own look for some
+        elif now['look']:
+            self.say(f'The file {file} is missing: playing with the stock textures.')
+        if sharp.have():
+            env['TEXTURES'] = sharp.folders(stock)
         user32 = ctypes.windll.user32
         if s['screen'].startswith('Full screen'):
             user32.SetProcessDPIAware()                     # real pixels, not scaled ones
-            env.update(OUT=f'{user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}', WIDE=int('widescreen' in s['screen']))
-        else:
-            env['WIDE'] = int(not s['screen'].endswith('4:3'))
+            env['OUT'] = f'{user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}'
         speaker = None
-        if s['sound'] == 'On':
-            try:
-                speaker = Speaker(mute=self.mute)
-                env['AUDIO'] = 1
-            except OSError as error:
-                self.say(f'No sound: {error}')
+        try:                                                 # also with the sound off: it can be switched on while playing
+            speaker = Speaker(mute=self.mute)
+            env['AUDIO'] = 1
+        except OSError as error:
+            self.say(f'No sound: {error}')
+        self.speaker = speaker
         native = bool(gamesetup.compiler())
         if native:
             env['MEMCARD'] = card
             os.makedirs(os.path.join(HERE, 'frames'), exist_ok=True)
-            cmd = [gamesetup.program(code), os.path.join(HERE, 'builds', code, 'main.dol'), disc]
+            os.makedirs(os.path.join(HERE, 'screenshots'), exist_ok=True)
+            env['VARIANT'] = gamesetup.variant(code)
+            cmd = [gamesetup.program(), gamesetup.dol(code), disc]
             env = {**os.environ, **{k: str(v) for k, v in env.items()}}
         else:
-            env.update(MEMCARD=shlex.quote(gamesetup.wsl_path(card)), BUILD=code)
+            env.update(MEMCARD=shlex.quote(gamesetup.wsl_path(card)), BUILD='game', CODE=code, VARIANT=gamesetup.variant(code))
             cmd = ['wsl.exe', '-d', gamesetup.DISTRO, '--cd', gamesetup.wsl_path(HERE), '-e', 'bash', '-c',
                    ' '.join(f'{k}={v}' for k, v in env.items()) + f' exec bash run.sh {shlex.quote(disc)}']
             env = None
-            if not cap or cap > 60:
+            if now['fps'] != 60:
                 self.say('This WSL build shows at most 60 pictures a second.')
         self.proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE if speaker else subprocess.STDOUT, creationflags=NOWIN)
@@ -330,9 +398,10 @@ class App:
         self.reader = threading.Thread(target=self.read, args=(self.proc, about), daemon=True)
         self.reader.start()
         self.play['text'] = 'Stop'
+        self.games.playing = self.games.vars['build'].get()
         self.games.lock(True)
         self.last = [None] * 4
-        self.say('Starting. Press Start to skip the opening movie.')
+        self.say('Starting.' if self.games.vars['intro'].get() == 'none' else 'Starting. Press Start to skip the opening movie.')
 
     def read(self, proc, about):
         started, last, frozen = time.time(), collections.deque(maxlen=400), False
@@ -341,6 +410,11 @@ class App:
             if line.startswith('[rumble]'):
                 self.adapter.rumble(int(line.split()[1]), line.split()[2] == '1')
                 continue
+            word, _, rest = line.partition(' ')
+            if word == '[shot]':
+                threading.Thread(target=self.picture, args=(rest.split(),), daemon=True).start()
+            elif word in ('[set]', '[open]', '[restart]'):
+                self.asked.put((word, rest))
             last.append(f'{time.time() - started:8.1f}  {line}')
             if line.startswith('[host] not responding'):
                 frozen = True
@@ -357,7 +431,7 @@ class App:
 
     def sound(self, speaker, pipe):
         speaker.pump(pipe)
-        self.lines.put(f'[sound] {speaker.played / 50:.0f} s played, {speaker.dropped} blocks skipped')
+        self.lines.put(f'[sound] {speaker.played / 50:.0f} s played, {speaker.dropped} blocks skipped, ran out {speaker.dry} times')
 
     def say(self, text):
         self.log['state'] = 'normal'
@@ -402,6 +476,15 @@ class App:
                 self.games.installbutton['text'] = line[1]
             else:
                 self.say(line)
+        while not self.asked.empty():
+            word, rest = self.asked.get()
+            if word == '[set]':
+                self.told_by_game([int(n) for n in rest.split()])
+            elif word == '[open]':
+                os.startfile(os.path.join(HERE, 'screenshots'))
+            elif self.proc:
+                self.again = True
+                self.stop()
         if self.done:
             then = self.done[0]
             self.done, self.busy, self.child = None, False, None
@@ -413,7 +496,11 @@ class App:
             self.say(f'Game closed (exit code {self.proc.returncode}).')
             self.proc = None
             self.play['text'] = 'Play'
+            self.games.playing = None
             self.games.lock(False)
+            if self.again:                                   # Restart in the game's menu
+                self.again = False
+                self.root.after(200, self.start)
         state = XState()
         found = bool(self.xinput) and self.xinput.XInputGetState(0, ctypes.byref(state)) == 0
         self.padlabel['text'] = f"Xbox-style pad: {'yes' if found else 'none'}\nGameCube adapter: {self.adapter.state}"

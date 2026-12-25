@@ -1,4 +1,4 @@
-"""The launcher's two choosers: your discs and memory cards (Games tab), and which game to play (Play tab).  What is not
+"""The launcher's choosers: which game to play (Play tab), your save files (Saves tab) and your discs (Discs tab).  What is not
 installed is greyed out, with the disc it needs."""
 import os
 import time
@@ -12,15 +12,15 @@ import memcard
 
 BUILDS = {'stock': 'Stock Grand Adventure', 'two': 'Grand Adventure+', 'ace': 'Grand Adventure+ Saving Ace'}
 VOICES = {'jp': 'Japanese', 'en': 'English'}
-INTROS = {'gbr': 'Grand Battle Rush', 'gb': 'Grand Battle (4Kids)', 'ga': 'Original Grand Adventure'}
-INTRO_DISC = {'gbr': 'jp', 'gb': 'gb', 'ga': 'en'}
-USES = {'en': 'Needed for every build.', 'jp': 'Adds build 0.168.0, the Japanese voices and the Rush opening.',
-        'gb3': 'Adds Saving Ace 0.168.1 (together with Rush).', 'gb': 'Adds the 4Kids opening.'}
+INTROS = {'gbr': 'Rush', 'gb': '4Kids', 'ga': 'Original', 'none': 'None'}
+INTRO_DISC = {'gbr': 'jp', 'gb': 'gb', 'ga': 'en', 'none': 'en'}
+USES = {'en': 'Needed for every build.', 'jp': 'Adds build 0.169.0, the Japanese voices and the Rush opening.',
+        'gb3': 'Adds Saving Ace 0.169.1 (together with Rush).', 'gb': 'Adds the 4Kids opening.'}
 
 
 class Games:
-    def __init__(self, app, play, games):
-        """play = frame on the Play tab for the choosers (three rows), games = the Games tab's frame"""
+    def __init__(self, app, play, games, saves):
+        """the frames of the Play, Discs and Saves tabs"""
         self.app, saved = app, app.saved
         old = saved.get('discs', {})
         self.discs = {k: tk.StringVar(value=old.get(k, '')) for k in library.DISCS}
@@ -32,19 +32,19 @@ class Games:
         self.order = list(saved.get('saves', []))                # save files, the first added on top
         self.separate = list(saved.get('separate', []))          # cards on which each build keeps its own save
         self.locked = False
+        self.playing = None                                      # the build that is running
 
         # ---- Play tab
-        self.menus = {}
-        for row, (key, label) in enumerate((('build', 'Build'), ('voice', 'Voices'), ('intro', 'Opening movie'))):
-            ttk.Label(play, text=label).grid(row=row, column=0, sticky='w', pady=3)
-            button = ttk.Menubutton(play, width=44)
-            button['menu'] = tk.Menu(button, tearoff=False)
-            button.grid(row=row, column=1, sticky='we', padx=8, pady=2)
-            self.menus[key] = button
+        self.cards = look.Cards(play, lambda v: self.pick('build', v), app.say)
+        self.cards.grid(row=0, column=0, columnspan=2, sticky='we', pady=(2, 6))
+        self.rows_play = {}
+        for n, (key, text) in enumerate((('voice', 'Voices'), ('intro', 'Opening movie'), ('credits', 'Developer credits'), ('textures', 'Textures'), ('card', 'Save file')), 1):
+            pick = self.pick_card if key == 'card' else app.choose if key in ('credits', 'textures') else self.pick
+            self.rows_play[key] = look.row(play, n, text, 'Anime Colors by Remote_Performer2021' if key == 'textures' else '', pick=lambda v, k=key, p=pick: p(k, v), explain=app.say)
         self.status = ttk.Label(play, style='Small.TLabel', wraplength=660, justify='left')
-        self.status.grid(row=4, column=0, columnspan=2, sticky='w', pady=(2, 6))
+        self.status.grid(row=12, column=0, columnspan=2, sticky='w', pady=(12, 0))
 
-        # ---- Games tab
+        # ---- Discs tab
         self.marks, self.rows = {}, {}
         for n, key in enumerate(library.DISCS):
             label = ttk.Label(games, text=library.DISCS[key])
@@ -60,13 +60,14 @@ class Games:
         games.columnconfigure(1, weight=1)
         self.installbutton = look.big_button(games, 15, command=self.install)
         self.installbutton.grid(row=8, column=0, columnspan=3, sticky='we', pady=(4, 0))
-        ttk.Label(games, text='Save File', style='Bold.TLabel').grid(row=9, column=0, sticky='w', pady=(6, 0))
-        ttk.Label(games, text=f'Up to {memcard.LIMIT}. Each works in every build; the dot marks the one in use.', style='Small.TLabel').grid(
-            row=9, column=1, columnspan=2, sticky='w', padx=8, pady=(6, 0))
-        self.cardlist = ttk.Frame(games)
-        self.cardlist.grid(row=10, column=0, columnspan=2, sticky='nw')
-        buttons = ttk.Frame(games)
-        buttons.grid(row=10, column=1, columnspan=2, sticky='ne')
+        # ---- Saves tab
+        ttk.Label(saves, text=f'Up to {memcard.LIMIT}. Each works in every build; the dot marks the one in use.', style='Small.TLabel').grid(
+            row=0, column=0, columnspan=2, sticky='w', pady=(4, 8))
+        saves.columnconfigure(0, weight=1)
+        self.cardlist = ttk.Frame(saves)
+        self.cardlist.grid(row=1, column=0, sticky='nw')
+        buttons = ttk.Frame(saves)
+        buttons.grid(row=1, column=1, sticky='ne')
         self.cardbuttons = {}
         for n, (text, command) in enumerate((('New...', self.new_card), ('Import...', self.import_card), ('Rename...', self.rename_card),
                                              ('Delete...', self.delete_card))):
@@ -83,42 +84,53 @@ class Games:
         """why something that needs these discs is not there"""
         good = self.good()
         discs = [library.DISCS[k] for k in needs if k not in good and not library.used_up(k)]
-        return 'needs ' + ' and '.join(discs) if discs else 'press Install on the Games/Saves tab'
+        return 'needs ' + ' and '.join(discs) if discs else 'press Install on the Discs tab'
 
     def name(self, build):
         return BUILDS[build] if build == 'stock' else f'{BUILDS[build]} {library.number(build)}'.strip()
 
-    def voice_name(self, voice, build):
-        return VOICES[voice] + (' (Ace and Ohm too)' if voice == 'jp' and build == 'ace' else '')
-
-    def fill(self, key, choices, shown=None):
-        """choices: {value: (text, why it is not available or None)}; shows the one wanted, else the nearest there is"""
+    def fill(self, key, choices):
+        """choices: {value: (text, why it is not available or None)}; what is on is the one wanted, else the nearest there is"""
         there = [k for k, (_, why) in choices.items() if not why]
-        value = self.wanted[key] if self.wanted[key] in there else there[0 if key == 'voice' else -1] if there else ''
+        near = [k for k in there if k != 'none']             # no opening only if you ask for it
+        value = self.wanted[key] if self.wanted[key] in there else near[0 if key == 'voice' else -1] if near else ''
         self.vars[key].set(value)
-        button, menu = self.menus[key], self.menus[key]['menu']
-        menu = self.app.root.nametowidget(menu)
-        menu.delete(0, 'end')
-        for k, (text, why) in choices.items():
-            menu.add_radiobutton(label=text + (f'   ({why})' if why else ''), value=k, variable=self.vars[key],
-                                 state='disabled' if why else 'normal', command=lambda: self.pick(key))
-        button['text'] = shown or (choices[value][0] if value else 'Nothing installed yet')
-        button['state'] = 'disabled' if self.locked or shown else 'normal'
+        if key != 'build':
+            self.rows_play[key].show([(k, text, why) for k, (text, why) in choices.items()], value, self.fixed())
         return value
 
-    def pick(self, key):
-        self.wanted[key] = self.vars[key].get()
+    def fixed(self):
+        """nothing on the Play tab can be chosen: during an install, not during a game"""
+        return self.locked and not self.playing
+
+    def later(self, what):
+        if self.playing:
+            self.app.say(f'{what}: changes when you stop the game and press Play again.')
+
+    def pick(self, key, value):
+        self.wanted[key] = value
         self.refresh()
         self.app.save()
+        self.later({'build': 'Version', 'voice': 'Voices', 'intro': 'Opening movie'}[key])
+
+    def pick_card(self, key, value):
+        self.card.set(value)
+        self.show_cards()
+        self.app.save()
+        self.later('Save file')
 
     def refresh(self):
-        build = self.fill('build', {k: (self.name(k), None if library.have_game(k) else self.lacks(library.NEEDS[k])) for k in BUILDS})
+        builds = {k: (self.name(k), None if library.have_game(k) else self.lacks(library.NEEDS[k])) for k in BUILDS}
+        build = self.fill('build', builds)
+        texts = {'stock': 'The original Grand Adventure', 'two': library.number('two'), 'ace': f'Grand Adventure+ {library.number("ace")}\nwith Ace and Ohm'}
+        self.cards.show([(k, {'stock': 'Stock', 'two': 'Grand Adventure+', 'ace': 'Saving Ace'}[k], texts[k], why or '') for k, (_, why) in builds.items()], build, self.fixed())
         plain = build in ('stock', '')                       # the stock game is what it is: English, its own opening
-        self.fill('voice', {k: (self.voice_name(k, build), None if not plain and library.have_game(build, k) else self.lacks(['en', 'jp']))
-                            for k in VOICES}, 'English' if plain else None)
-        self.fill('intro', {k: (text, None if library.have_intro(k) else self.lacks([INTRO_DISC[k]])) for k, text in INTROS.items()},
-                  INTROS['ga'] if plain else None)
-        self.status['text'] = ('Ready.' if build else 'Choose your discs on the Games/Saves tab and press Install.')
+        self.fill('voice', {k: (VOICES[k], 'the stock game is English only' if plain and k == 'jp' else None if plain or library.have_game(build, k)
+                                else self.lacks(['en', 'jp'])) for k in VOICES})
+        self.fill('intro', {k: (text, 'not in the stock game' if plain and k in INTRO_DISC and k not in ('ga', 'none') else
+                                None if library.have_intro(k) else self.lacks([INTRO_DISC[k]])) for k, text in INTROS.items()})
+        self.status['text'] = ('Textures, and everything on the Graphics page, change at once, also during a game.\n'
+                               'Version, voices, opening movie, developer credits and save file need a restart: Stop, then Play.' if build else 'Choose your discs on the Discs tab and press Install.')
         good = self.good()
         steps, done = library.plan(good), [k for k in self.marks if library.used_up(k)]
         for key, mark in self.marks.items():
@@ -155,8 +167,9 @@ class Games:
         for widget in self.cardlist.winfo_children():
             widget.destroy()
         for name in names:
-            look.tick(tk.Radiobutton, self.cardlist, text=name, value=name, variable=self.card, command=self.app.save,
+            look.tick(tk.Radiobutton, self.cardlist, text=name, value=name, variable=self.card, command=lambda: (self.show_cards(), self.app.save()),
                       state='disabled' if self.locked else 'normal').pack(anchor='w')
+        self.rows_play['card'].show([(n, n, '') for n in names], self.card.get(), self.fixed())
         full = len(names) >= memcard.LIMIT
         for text, button in self.cardbuttons.items():
             off = self.locked or (full if text in ('New...', 'Import...') else False if names else True)
@@ -241,6 +254,7 @@ class Games:
         self.installbutton['state'] = 'disabled'
         self.refresh()
         self.show_cards()
+        self.app.show_choices()
 
     def settings(self):
         return {'discs': {k: v.get().strip() for k, v in self.discs.items()}, 'build': self.wanted['build'],
@@ -279,17 +293,14 @@ class Games:
         """(game code, disc) to start now, or None"""
         build, voice, intro = (self.vars[k].get() for k in ('build', 'voice', 'intro'))
         if not build:
-            self.app.say('Nothing is installed yet. Choose your discs on the Games/Saves tab and press Install.')
-            self.app.window.show('games')
+            self.app.say('Nothing is installed yet. Choose your discs on the Discs tab and press Install.')
+            self.app.window.show('discs')
             return None
         code, disc = library.compose(build, voice, intro)
         if gamesetup.is_current(code):
             return code, disc
-        dol = os.path.join(library.ROOT, library.game_key(build, voice), 'main.dol')      # the recomp itself was updated
-        self.app.say('This version of the recomp has to build the game program again (a few minutes).')
-
-        def work():
-            with open(dol, 'rb') as f:
-                gamesetup.build(code, f.read(), os.path.join(library.ROOT, 'stock', 'main.dol'), self.app.lines.put)
+        # the recomp itself was updated, or an install was interrupted
+        self.app.say('The game program has to be made again (a few minutes, once for everything that is installed).')
+        work = lambda: library.build(self.app.lines.put)
         self.app.busy_with(work, 'Preparing...', then=self.app.start)
         return None

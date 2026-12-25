@@ -1,14 +1,14 @@
 """Turn a game's main.dol into a Windows program: translate it to C (lift.py), then compile that.  The program ships no game
-code or data: library.py takes main.dol from the player's own discs.  Builds are kept by main.dol in builds/<code>, so games
-that share one (0.168.0 and Saving Ace with the same voices) share a build."""
-import concurrent.futures, hashlib, os, re, shutil, subprocess, sys, tempfile
+code or data: library.py takes main.dol from the player's own discs.  All installed versions become one program, builds/game;
+which one it plays is told by the main.dol it loads (dol) and a number (variant)."""
+import concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 
 FROZEN = getattr(sys, 'frozen', False)                       # running as GA+ Recomp.exe: the program's files are beside it
 HERE = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
 DISTRO = 'Ubuntu-24.04'
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 SOURCES = ['boot.c', 'hle.c', 'runtime.c', 'audio.c', 'gx.c', 'input.c', 'prof.c', 'exi.c']
-HEADERS = ['ppc.h', 'devices.h', 'runtime.h', 'input.h', 'player_gl.h', 'plat.h', 'interp.h', 'texpack.h', 'diffs.h', 'xxh64.h']
+HEADERS = ['ppc.h', 'devices.h', 'runtime.h', 'input.h', 'player_gl.h', 'plat.h', 'interp.h', 'mesh.h', 'texpack.h', 'diffs.h', 'xxh64.h']
 
 
 def compiler():
@@ -33,9 +33,15 @@ def folder_trouble():
     return ''
 
 
-def program(build_id):
-    return os.path.join(HERE, 'builds', build_id, 'boot.exe')
+GAME = os.path.join(HERE, 'builds', 'game')                  # the one program all installed versions share
+
+
+def program():
+    return os.path.join(GAME, 'boot.exe')
 FLAGS = '-O1 -foptimize-sibling-calls -ffp-contract=off -fno-strict-aliasing -U_FORTIFY_SOURCE -w -I.'
+# for gpu.c.  gcc on Windows keeps the stack on 16-byte borders but writes 32-byte registers there as if on 32: a crash now and then,
+# by where a thread's stack happens to begin.  The assembler makes those moves the kind that takes any address.
+FAST = ['-O3', '-march=native', '-ffast-math', '-Wa,-muse-unaligned-vector-move']
 LINK = ['-static', '-Wl,--stack,16777216', '-lopengl32', '-lgdi32', '-luser32', '-lwinmm', '-lpthread', '-lm']
 # names the host code needs the addresses of
 WANT = ('sin cos tan atan asin acos log sqrt floor atan2 pow strlen strcpy strcmp strcat strrchr memmove qsort atoi '
@@ -66,7 +72,7 @@ def write_addrs(out):
 def stamp():
     """changes when the program itself changes, so that old builds are made again"""
     h = hashlib.md5()
-    h.update(f'{FLAGS} {WANT} {bool(compiler())}'.encode())
+    h.update(f'{FLAGS} {FAST} {WANT} {bool(compiler())}'.encode())
     for name in ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', *SOURCES, *HEADERS, symbols_file()]:
         h.update(open(name if os.path.isabs(name) else os.path.join(HERE, name), 'rb').read())
     return h.hexdigest()
@@ -82,58 +88,102 @@ def wsl(script, say):
     return p.wait()
 
 
-def build(build_id, dol, stock, say=print):
-    """stock = the stock game's main.dol file"""
+def dol(code):
+    """a game version's main.dol as the program loads it"""
+    return os.path.join(GAME, 'dol', code + '.dol')
+
+
+def _record():
+    try:
+        with open(os.path.join(GAME, 'built.json')) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def variant(code):
+    """which of the versions inside the program this one is"""
+    return _record().get('variants', {}).get(code, 0)
+
+
+def is_current(code):
+    made = _record()
+    return made.get('stamp') == stamp() and code in made.get('variants', {}) and os.path.isfile(dol(code)) and _have_program()
+
+
+def _have_program():
+    return os.path.isfile(program()) if compiler() else subprocess.run(
+        ['wsl.exe', '-d', DISTRO, '-e', 'bash', '-c', 'test -x ~/ga_lift/game/boot'], creationflags=NOWIN).returncode == 0
+
+
+def build(dols, stock, say=print):
+    """One program for all of these versions.  dols = {code: main.dol file}, stock = the stock game's main.dol file.
+    What they share is compiled once; versions that differ only in data (the voices) need no compiling of their own."""
     if folder_trouble():
         raise RuntimeError(folder_trouble())
-    work = os.path.join(HERE, 'builds', build_id)
-    out = os.path.join(work, 'out')
-    os.makedirs(out, exist_ok=True)
-    with open(os.path.join(work, 'main.dol'), 'wb') as f:
-        f.write(dol)
-    want, done = stamp(), os.path.join(work, 'stamp')
-    gcc = compiler()
-    have = lambda: os.path.isfile(program(build_id)) if gcc else wsl(f'test -x ~/ga_lift/{build_id}/boot', say) == 0
-    if os.path.exists(done) and open(done).read() == want and have():
+    if all(is_current(code) for code in dols):
         say('Already built.')
         return
-    say('Translating the game code (about a minute)...')
+    new = GAME + '.new'                                      # the program there is stays usable until this one is finished
+    shutil.rmtree(new, ignore_errors=True)
+    os.makedirs(os.path.join(new, 'dol'))
+    codes, out = sorted(dols, key=lambda c: (dols[c] != stock, c)), os.path.join(new, 'out')
+    for code in codes:
+        shutil.copy(dols[code], os.path.join(new, 'dol', code + '.dol'))
+    say('Translating the game code (half a minute)...')
     lifter = [sys.executable, '--lift'] if FROZEN else [sys.executable, '-I', os.path.join(HERE, 'lift.py')]
-    log = os.path.join(work, 'lift.log')
+    log = os.path.join(new, 'lift.log')
     with open(log, 'w') as f:
-        r = subprocess.run(lifter + ['--dol', os.path.join(work, 'main.dol'), '--own', '--stock', stock, '--out', out], stdout=f, stderr=f,
-                           creationflags=NOWIN)
+        r = subprocess.run(lifter + ['--dol', '|'.join(os.path.join(new, 'dol', c + '.dol') for c in codes), '--own', '--stock', stock, '--out', out],
+                           stdout=f, stderr=f, creationflags=NOWIN)
     if r.returncode:
         raise RuntimeError('translation failed:\n' + open(log, errors='replace').read()[-2000:])
     write_addrs(out)
-    say('Compiling (a few minutes)...')
-    if gcc:
-        native_compile(gcc, build_id, out)
-        with open(done, 'w') as f:
-            f.write(want)
-        return
+    with open(os.path.join(out, 'variants.txt')) as f:
+        made = {'stamp': stamp(), 'variants': dict(zip(codes, map(int, f.read().split())))}
+    h = hashlib.md5()
+    for name in sorted(os.listdir(out)):
+        if name != 'variants.txt':
+            with open(os.path.join(out, name), 'rb') as f:
+                h.update(name.encode() + f.read())
+    made['code'] = h.hexdigest()
+    old, gcc = _record(), compiler()
+    if (old.get('stamp'), old.get('code')) == (made['stamp'], made['code']) and _have_program():
+        say('The program already has this code.')
+        if gcc:
+            shutil.copy(program(), new)
+    else:
+        say('Compiling (a few minutes)...')
+        native_compile(gcc, new) if gcc else wsl_compile(out, say)
+    with open(os.path.join(new, 'built.json'), 'w') as f:
+        json.dump(made, f, indent=1)
+    shutil.rmtree(GAME, ignore_errors=True)
+    os.replace(new, GAME)
+    for name in os.listdir(os.path.dirname(GAME)):           # before 0.2.0 every version had a program of its own, named by eight hex digits
+        if re.fullmatch('[0-9a-f]{8}', name):
+            shutil.rmtree(os.path.join(os.path.dirname(GAME), name), ignore_errors=True)
+
+
+def wsl_compile(out, say):
     files = ' '.join([*SOURCES, *HEADERS, 'gpu.c'])
     script = (f'set -e; which gcc >/dev/null || {{ echo "STOPPED: gcc is not installed in WSL (sudo apt install gcc)"; exit 1; }}; '
-              f'O=$HOME/ga_lift/{build_id}; rm -rf $O; mkdir -p $O/src/out; '
+              f'O=$HOME/ga_lift/game; rm -rf $O; mkdir -p $O/src/out; '
               f'cd "{wsl_path(HERE)}"; cp {files} $O/src/; cp "{wsl_path(out)}"/* $O/src/out/; cd $O/src; '
               f'F="{FLAGS}"; ls out/*.c {" ".join(SOURCES)} | xargs -P 6 -I{{}} sh -c "nice gcc $F -c {{}} -o {{}}.o"; '
-              'gcc $F -O3 -march=native -ffast-math -c gpu.c -o gpu.c.o; '
+              f'gcc $F {" ".join(FAST[:3])} -c gpu.c -o gpu.c.o; '
               'gcc out/*.o *.c.o /usr/lib/x86_64-linux-gnu/libX11.so.6 /usr/lib/x86_64-linux-gnu/libGL.so.1 '
               '-o $O/boot -lpthread -lm -rdynamic; rm -rf $O/src')
     if wsl(script, say):
         raise RuntimeError('compiling failed')
-    with open(done, 'w') as f:
-        f.write(want)
 
 
-def native_compile(gcc, build_id, out):
-    obj = os.path.join(HERE, 'builds', build_id, 'obj')
+def native_compile(gcc, folder):
+    obj, out = os.path.join(folder, 'obj'), os.path.join(folder, 'out')
     shutil.rmtree(obj, ignore_errors=True)
     os.makedirs(obj)
     flags = FLAGS.replace('-I.', '').split() + ['-I' + HERE, '-I' + os.path.dirname(out)]
-    fast = ['-O3', '-march=native', '-ffast-math']
     jobs = [(os.path.join(out, f), []) for f in sorted(os.listdir(out)) if f.endswith('.c')]
-    jobs += [(os.path.join(HERE, f), []) for f in [*SOURCES, 'plat_win.c']] + [(os.path.join(HERE, 'gpu.c'), fast)]
+    jobs += [(os.path.join(HERE, f), []) for f in [*SOURCES, 'plat_win.c']] + [(os.path.join(HERE, 'gpu.c'), FAST)]
     # our own sources include "out/funcs.h": give them this build's copy
     src = os.path.join(obj, 'src')
     shutil.copytree(out, os.path.join(src, 'out'), ignore=shutil.ignore_patterns('*.c'))
@@ -153,12 +203,7 @@ def native_compile(gcc, build_id, out):
 
     with concurrent.futures.ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 1))) as pool:
         objects = list(pool.map(one, jobs))
-    r = subprocess.run([gcc, *objects, '-o', program(build_id), *LINK], capture_output=True, text=True, creationflags=NOWIN)
+    r = subprocess.run([gcc, *objects, '-o', os.path.join(folder, 'boot.exe'), *LINK], capture_output=True, text=True, creationflags=NOWIN)
     if r.returncode:
         raise RuntimeError('linking failed:\n' + r.stderr[-2000:])
     shutil.rmtree(obj, ignore_errors=True)
-
-
-def is_current(build_id):
-    done = os.path.join(HERE, 'builds', build_id, 'stamp')
-    return os.path.exists(done) and open(done).read() == stamp()

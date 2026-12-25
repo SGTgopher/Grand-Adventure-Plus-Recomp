@@ -45,7 +45,8 @@ static void trace_frame(void) {
     mark = trace_n;
 }
 void prof_frame(unsigned long frame);
-void hle_GXDrawDone(CPU* c) { (void)c; gx_frame(++stat_frames); trace_frame(); prof_frame(stat_frames); }
+void pause_here(void);
+void hle_GXDrawDone(CPU* c) { (void)c; gx_frame(++stat_frames); trace_frame(); prof_frame(stat_frames); pause_here(); }
 
 /* The game's opening goes through steps: 0 read the memory card, 1 logos, 2 movie (this makes the step's object). */
 void orig_fn_8016CC40(CPU*);
@@ -53,6 +54,17 @@ void startup_hide(int on);
 void gx_drain(void);
 extern int only43;                           /* gpu.c */
 void hle_fn_8016CC40(CPU* c) {
+    if (c->r[3] == 3 && c->r[4] == 2 && getenv("INTRO") && !strcmp(getenv("INTRO"), "0")) {
+        /* no opening movie: a step that has already ended takes its place (the memory card's, with nothing to do) */
+        if (only43) { gx_drain(); only43 = 0; }
+        c->r[4] = 0;
+        orig_fn_8016CC40(c);
+        uint32_t task = c->r[3], own = r32(c, task + 20);
+        w32(c, own, task);                   /* not 0: ended.  The movie's own ending also looks here, for a task to end */
+        w32(c, own + 12, 0);                 /* what to do each frame */
+        w32(c, task + 12, 0x801d6ef4);       /* the movie's ending: it is what tells the game to go on to the title */
+        return;
+    }
     startup_hide(c->r[3] == 3 && c->r[4] == 0);
     int now = c->r[3] == 3 && (c->r[4] == 1 || c->r[4] == 2) ? c->r[4] : 0;
     if (now != only43) { gx_drain(); only43 = now; }

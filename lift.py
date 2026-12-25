@@ -1,6 +1,9 @@
 """Static lifter proof of concept: GameCube PowerPC (main.dol) -> C. One C function per guest function.
 
-  python -I lift.py [--dol main.dol] [--out out]     lift every function in the DOL, write the C and print coverage
+  python -I lift.py [--dol a.dol[,b.dol...]] [--out out]     lift every function in the DOLs, write the C and print coverage
+Several DOLs (stock, Grand Adventure+, its voices) become one program: a function they share is written once, one that differs
+once for each version of it, and `variant` (set at the start, see boot.c) picks.  DOLs with the same code are the same variant;
+which is which goes to out/variants.txt.
 Function boundaries of the stock game come from ga_decomp's symbols.txt; code bytes come from the DOL itself, stock
 or patched.  A patched DOL keeps new code outside those functions (added sections, unused space) and hooks into it
 with branches: branches are followed there and back, so the hook's code becomes part of the function it patches.
@@ -12,12 +15,12 @@ def arg(name, default):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
-DOL = arg('--dol', os.path.join(HERE, '..', 'ga_decomp', 'orig', 'GOQE', 'main.dol'))
+DOLS = arg('--dol', os.path.join(HERE, '..', 'ga_decomp', 'orig', 'GOQE', 'main.dol')).split('|')
 SYMS = os.path.join(HERE, 'symbols.txt')                       # the program's own copy, if it travels without ga_decomp
 if not os.path.exists(SYMS):
     SYMS = os.path.join(HERE, '..', 'ga_decomp', 'config', 'GOQE', 'symbols.txt')
 OUT = arg('--out', os.path.join(HERE, 'out'))
-STOCK = arg('--stock', DOL)                                    # the stock game's main.dol, when --dol is a patched one
+STOCK = arg('--stock', DOLS[0])                                    # the stock game's main.dol, when --dol is a patched one
 
 # The company logos before the opening movie.  Grand Adventure+ keeps the code and cuts every timer to one frame and every
 # brightness to nothing; these are its instructions.  Both versions are compiled, and show_logos (runtime.c) picks one.
@@ -57,14 +60,14 @@ def own_widescreen(d):
     return bytes(d)
 
 
-def load():
+def load(path):
     d = open(STOCK, 'rb').read()
     first, start = struct.unpack_from('>I', d, 4)[0], struct.unpack_from('>I', d, 0x4c)[0]      # its second code section
     logos_full.update({a: struct.unpack_from('>I', d, a - start + first)[0] for a in LOGOS_CUT})
-    d = open(DOL, 'rb').read()
-    if '--own' in sys.argv:                                    # DOL is our own copy, the one that will run: change it for the PC
+    d = open(path, 'rb').read()
+    if '--own' in sys.argv:                                    # this is our own copy, the one that will run: change it for the PC
         d = own_widescreen(d)
-        open(DOL, 'wb').write(d)
+        open(path, 'wb').write(d)
     h = struct.unpack('>57I', d[:0xE4])
     secs = [(h[i], h[18 + i], h[36 + i]) for i in range(18) if h[36 + i]]
     words = {}
@@ -445,8 +448,9 @@ def patch_entries(words, secs, funcs):
     return found
 
 
-def main():
-    words, secs, funcs = load()
+def lift_dol(path):
+    """everything one DOL needs: {address: C text}, addresses called that are not code, the small-data bases, names"""
+    words, secs, funcs = load(path)
     text = [(a, a + s) for o, a, s in secs if any(a <= f < a + s for f in funcs)]
     in_text = lambda v: any(x <= v < y for x, y in text)
     data_targets = {w for a, w in words.items() if not in_text(a) and in_text(w)}
@@ -492,9 +496,6 @@ def main():
             continue
         orig = out[a].replace(f'void f_{a:08X}(', f'void orig_{n}(', 1) if n in wrap else ''
         out[a] = f'void hle_{n}(CPU*);\n{orig}void f_{a:08X}(CPU* c) {{ ENTER({a:#x}u); hle_{n}(c); }}\n'
-    os.makedirs(OUT, exist_ok=True)
-    for f in os.listdir(OUT):
-        os.remove(os.path.join(OUT, f))
     # calls into the middle of a function (register save/restore helpers): lift the tail as its own function;
     # calls into patch code: lift it from there
     missing = []
@@ -510,6 +511,53 @@ def main():
         seen = set(called)
         emit(t, host + funcs[host][1] if host else 0, f'inside {funcs[host][0]}' if host else 'patch code')
         todo += sorted(called - seen - set(funcs))
+    n = len(funcs)
+    total = sum(s for _, s in funcs.values()) // 4
+    nbad = sum(unsupported.values())
+    print(f'patch-code functions {sum(1 for a in out if host_of(a) is None)}')
+    print(f'functions {n}, fully translated {n - badfuncs} ({100 * (n - badfuncs) / n:.2f}%)')
+    print(f'instructions {total}, untranslated {nbad}; calls to non-code addresses: {len(missing)}; jump-table targets {len(data_targets)}')
+    for why, k in unsupported.most_common(15):
+        print(f'  {k:6d}  {why}')
+    return out, missing, bases, funcs
+
+
+def versions(texts):
+    """one address, its C text in each variant (None = not there): the text that serves them all"""
+    kinds = [t for t in dict.fromkeys(texts) if t]
+    if len(kinds) == 1:
+        return kinds[0]
+    out, names = [], re.findall(r'^void ((?:f|orig)_\w+)\(CPU\* c\) \{', kinds[0], re.M)
+    for k, text in enumerate(kinds):
+        for name in names:                                   # only where it is defined: calls go through the choice below
+            text = re.sub(rf'^void {name}\(CPU\* c\) \{{', f'static void {name}_v{k}(CPU* c) {{', text, count=1, flags=re.M)
+        out.append(text)
+    protos = ''.join(f'void {name}(CPU*);\n' for name in names)
+    for name in names:
+        cases = ''.join(f'case {i}: {name}_v{kinds.index(t)}(c); return; ' for i, t in enumerate(texts) if t and t != texts[0])
+        first = f'{name}_v{kinds.index(texts[0])}(c);' if texts[0] else 'trap(c, 0, "code of another version");'
+        out.append(f'void {name}(CPU* c) {{ switch (variant) {{ {cases}default: {first} }} }}\n')
+    return protos + ''.join(out)
+
+
+def main():
+    lifted, which = [], []
+    for path in DOLS:
+        one = lift_dol(path)
+        same = [i for i, other in enumerate(lifted) if other[:3] == one[:3]]
+        if not same:
+            lifted.append(one)
+        which.append(same[0] if same else len(lifted) - 1)
+    bases, funcs = lifted[0][2], lifted[0][3]
+    if any(one[2] != bases for one in lifted):
+        raise SystemExit('the versions keep their small data in different places')
+    out = {a: versions([one[0].get(a) for one in lifted]) for a in sorted({a for one in lifted for a in one[0]})}
+    missing = sorted({m for one in lifted for m in one[1]} - set(out))
+    os.makedirs(OUT, exist_ok=True)
+    for f in os.listdir(OUT):
+        os.remove(os.path.join(OUT, f))
+    with open(os.path.join(OUT, 'variants.txt'), 'w') as f:
+        f.write(''.join(f'{v}\n' for v in which))
     addrs = sorted(out)
     parts = 16
     with open(os.path.join(OUT, 'funcs.h'), 'w') as h:
@@ -530,14 +578,7 @@ def main():
                 '  while (lo <= hi) { int m = (lo + hi) / 2; if (T[m].a == addr) { T[m].f(c); return; }\n'
                 '    if (T[m].a < addr) lo = m + 1; else hi = m - 1; }\n  trap(c, addr, "indirect call to unknown address");\n}\n'
                 f'void guest_init(CPU* c) {{ c->r[2] = {bases[2]:#x}u; c->r[13] = {bases[13]:#x}u; c->r[1] = 0x817f0000u; }}\n')
-    n = len(funcs)
-    total = sum(s for _, s in funcs.values()) // 4
-    nbad = sum(unsupported.values())
-    print(f'patch-code functions {sum(1 for a in out if host_of(a) is None)}')
-    print(f'functions {n}, fully translated {n - badfuncs} ({100 * (n - badfuncs) / n:.2f}%)')
-    print(f'instructions {total}, untranslated {nbad}; calls to non-code addresses: {len(missing)}; jump-table targets {len(data_targets)}')
-    for why, k in unsupported.most_common(15):
-        print(f'  {k:6d}  {why}')
+    print(f'{len(DOLS)} game versions, {len(lifted)} with code of their own; {sum("_v1(" in t for t in out.values())} of {len(out)} functions differ')
 
 
 if __name__ == '__main__':

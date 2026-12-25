@@ -1,6 +1,6 @@
 /* Controller 1, replacing the SDK's PADRead. Sources: the window's keyboard (gpu.c), lines on stdin from the launcher
    ("P buttons stickx sticky cx cy ltrig rtrig" for controller 1, "C port ..." or "C port -" (unplugged) for ports 1-3,
-   "Q" to quit) and, for tests, PAD_SCRIPT="300:100,360:0" (frame:hex buttons).  Rumble goes back as "[rumble] port cmd".
+   "S ..." settings (gpu.c), "Q" to quit) and, for tests, PAD_SCRIPT="300:100,360:0" (frame:hex buttons).  Rumble goes back as "[rumble] port cmd".
    PADLOG=1 prints what the game is given, when it changes. */
 #include <unistd.h>
 #ifdef _WIN32
@@ -15,7 +15,7 @@ PadState pad_keys, pad_host;
 static PadState others[3];                  /* ports 2-4: adapter controllers */
 static int plugged[3];
 
-static void read_launcher(void) {
+void read_launcher(void) {
     static char buf[512];
     static int n;
 #ifndef _WIN32
@@ -35,6 +35,7 @@ static void read_launcher(void) {
         while ((nl = strchr(buf, '\n'))) {
             *nl = 0;
             if (buf[0] == 'Q') { fflush(stdout); _exit(0); }   /* other threads are drawing: no tidy-up */
+            if (buf[0] == 'S') { void gpu_settings(const char*); gpu_settings(buf + 1); }
             unsigned b; int v[6];
             if (sscanf(buf, "P %x %d %d %d %d %d %d", &b, v, v + 1, v + 2, v + 3, v + 4, v + 5) == 7)
                 pad_host = (PadState){b, v[0], v[1], v[2], v[3], v[4], v[5]};

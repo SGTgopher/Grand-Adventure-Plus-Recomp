@@ -47,6 +47,85 @@ def tick(kind, parent, **options):
                 highlightthickness=0, bd=0, font=FONT, **options)
 
 
+class Choice(tk.Frame):
+    """a row of buttons of which one is on; one click changes it.  Too many for the room: a menu instead"""
+    def __init__(self, parent, pick, explain=None, room=530):
+        super().__init__(parent, bg=INK2)
+        self.pick, self.explain, self.room, self.shown = pick, explain or (lambda why: None), room, None
+        self.fonts = tkfont.Font(font=FONT), tkfont.Font(font=FONT_B)
+
+    def show(self, options, value, locked=False):
+        """options: [(value, text, why it cannot be chosen or '')]"""
+        options = [(v, text, why or '') for v, text, why in options]
+        if self.shown == (options, value, locked):
+            return
+        self.shown = options, value, locked
+        for widget in self.winfo_children():
+            widget.destroy()
+        if sum(self.fonts[1].measure(text) + 24 for _, text, _ in options) > self.room:
+            button = ttk.Menubutton(self, text=next((text for v, text, _ in options if v == value), ''), width=44, state='disabled' if locked else 'normal')
+            menu = button['menu'] = tk.Menu(button, tearoff=False)
+            for v, text, why in options:
+                menu.add_command(label=text + (f'   ({why})' if why else ''), state='disabled' if why else 'normal', command=lambda v=v: self.pick(v))
+            button.pack(padx=1, pady=1)
+            return
+        for n, (v, text, why) in enumerate(options):
+            on, off = v == value, bool(why) or locked
+            back = (OFF if locked else RED) if on else CREAM2
+            label = tk.Label(self, text=text, font=FONT_B if on else FONT, bg=back, fg='white' if on else FADED if off else INK, padx=11, pady=4)
+            label.pack(side='left', padx=(1 if n == 0 else 0, 1), pady=1)
+            if on or locked:
+                continue
+            if why:
+                label.bind('<Button-1>', lambda e, t=text, w=why: self.explain(f'{t}: {w}.'))
+                continue
+            label.configure(cursor='hand2')
+            label.bind('<Enter>', lambda e, w=label: w.configure(bg=CREAM))
+            label.bind('<Leave>', lambda e, w=label: w.configure(bg=CREAM2))
+            label.bind('<Button-1>', lambda e, v=v: self.pick(v))
+
+
+class Cards(tk.Frame):
+    """big buttons side by side, each with a name and a line or two"""
+    def __init__(self, parent, pick, explain):
+        super().__init__(parent, bg=PANEL)
+        self.pick, self.explain, self.shown = pick, explain, None
+
+    def show(self, options, value, locked=False):
+        """options: [(value, name, text, why it cannot be chosen or '')]"""
+        if self.shown == (options, value, locked):
+            return
+        self.shown = options, value, locked
+        for widget in self.winfo_children():
+            widget.destroy()
+        for n, (v, name, text, why) in enumerate(options):
+            on, edge = v == value, 3 if v == value else 1
+            self.columnconfigure(n, weight=1, uniform='card')
+            frame = tk.Frame(self, bg=(OFF if locked else RED) if on else INK2)
+            frame.grid(row=0, column=n, sticky='nsew', padx=(6 if n else 0, 0))
+            card = tk.Frame(frame, bg=CREAM if on else PANEL if why else CREAM2, height=88 - 2 * edge, width=200)
+            card.pack(fill='both', expand=True, padx=edge, pady=edge)
+            card.pack_propagate(False)
+            parts = [card, tk.Label(card, text=name, font=('Segoe UI', 13, 'bold'), bg=card['bg'], fg=FADED if why or locked and not on else RED if on else INK),
+                     tk.Label(card, text=why or text, font=FONT_S, bg=card['bg'], fg=FADED if why else INK2, wraplength=200)]
+            parts[1].pack(pady=(11, 0))
+            parts[2].pack()
+            for part in parts:
+                if not on and not locked:
+                    part.configure(cursor='' if why else 'hand2')
+                    part.bind('<Button-1>', (lambda e, t=name, w=why: self.explain(f'{t}: {w}.')) if why else lambda e, v=v: self.pick(v))
+
+
+def row(page, n, text, note='', **options):
+    """a named line on a page with a Choice in it"""
+    ttk.Label(page, text=text, style='Bold.TLabel').grid(row=2 * n, column=0, sticky='nw', pady=(9, 0))
+    choice = Choice(page, **options)
+    choice.grid(row=2 * n, column=1, sticky='w', pady=(5, 0))
+    if note:
+        ttk.Label(page, text=note, style='Small.TLabel').grid(row=2 * n + 1, column=1, sticky='w')
+    return choice
+
+
 def big_button(parent, size, **options):
     return tk.Button(parent, font=('Segoe UI', size, 'bold'), bg=RED, fg='white', activebackground=RED_HOT, activeforeground='white',
                      disabledforeground='#efe4c8', relief='raised', bd=2, **options)
