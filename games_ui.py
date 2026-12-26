@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import gamesetup
 import library
 import look
+import macfolder
 import memcard
 
 BUILDS = {'stock': 'Stock Grand Adventure', 'two': 'Grand Adventure+', 'ace': 'Grand Adventure+ Saving Ace'}
@@ -60,6 +61,8 @@ class Games:
         games.columnconfigure(1, weight=1)
         self.installbutton = look.big_button(games, 15, command=self.install)
         self.installbutton.grid(row=8, column=0, columnspan=3, sticky='we', pady=(4, 0))
+        self.macbutton = ttk.Button(games, text='Make a Mac folder... (experimental)', command=self.mac_folder)
+        self.macbutton.grid(row=9, column=0, columnspan=3, sticky='e', pady=(10, 0))
         # ---- Saves tab
         ttk.Label(saves, text=f'Up to {memcard.LIMIT}. Each works in every build; the dot marks the one in use.', style='Small.TLabel').grid(
             row=0, column=0, columnspan=2, sticky='w', pady=(4, 8))
@@ -73,7 +76,29 @@ class Games:
                                              ('Delete...', self.delete_card))):
             self.cardbuttons[text] = ttk.Button(buttons, text=text, command=command, width=10)
             self.cardbuttons[text].grid(row=n // 2, column=n % 2, padx=2, pady=2)
+        logs = ttk.Frame(saves)
+        logs.grid(row=2, column=0, columnspan=2, sticky='we', pady=(22, 0))
+        logs.columnconfigure(0, weight=1)
+        ttk.Label(logs, text='Crash logs', style='Bold.TLabel').grid(row=0, column=0, sticky='w')
+        ttk.Label(logs, text='After a crash or freeze a small text file is kept here, the newest ten.', style='Small.TLabel').grid(row=1, column=0, sticky='w')
+        self.logs_at = ttk.Label(logs, wraplength=460, justify='left')
+        self.logs_at.grid(row=2, column=0, sticky='w', pady=(4, 0))
+        ttk.Button(logs, text='Change...', command=self.pick_logs, width=10).grid(row=2, column=1, padx=2)
+        ttk.Button(logs, text='Default', command=lambda: self.set_logs(''), width=10).grid(row=2, column=2, padx=2)
+        self.set_logs(saved.get('crash_folder', ''), False)
         self.refresh()
+
+    def set_logs(self, folder, keep=True):
+        """where crash logs go; '' = crash_logs beside the program"""
+        self.app.saved['crash_folder'] = folder
+        self.logs_at['text'] = folder or os.path.join(gamesetup.HERE, 'crash_logs')
+        if keep:
+            self.app.save()
+
+    def pick_logs(self):
+        folder = filedialog.askdirectory(parent=self.app.root, title='Where should crash logs go?', mustexist=False)
+        if folder:
+            self.set_logs(os.path.normpath(folder))
 
     # ---- what is there
     def good(self):
@@ -288,6 +313,22 @@ class Games:
             return
         say, discs = self.app.lines.put, {k: self.discs[k].get().strip().strip('"') for k in good}
         self.app.busy_with(lambda: library.install(steps, discs, say, lambda text: say(('step', text)), self.app.helper), 'Installing...')
+
+    def mac_folder(self):
+        """everything an Intel Mac needs to compile and play what is installed here"""
+        if self.app.busy or self.playing:
+            self.app.say('Stop the game, or wait for the setup to finish, first.')
+            return
+        if not library.have_game('stock'):
+            self.app.say('Install your games first; the Mac folder is made from them.')
+            return
+        if not messagebox.askokcancel('Mac folder', f'This makes a folder "{macfolder.NAME}" (about 2 GB) with the games installed here, for you to copy to an Intel Mac. The Mac then makes '
+                                      'its own program from it.\n\nExperimental. The folder holds your game data: keep it to yourself.\n\nChoose where to put it.', parent=self.app.root):
+            return
+        place = filedialog.askdirectory(parent=self.app.root, title='Where should the Mac folder go?', mustexist=True)
+        if place:
+            out = os.path.normpath(place if os.path.basename(os.path.normpath(place)) == macfolder.NAME else os.path.join(place, macfolder.NAME))
+            self.app.busy_with(lambda: macfolder.make(out, self.app.lines.put), 'Making the Mac folder...')
 
     def play(self):
         """(game code, disc) to start now, or None"""

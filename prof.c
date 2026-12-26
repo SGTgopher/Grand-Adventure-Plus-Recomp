@@ -1,7 +1,7 @@
 /* PROF="6300,600": from that frame, sample the main thread every millisecond of real time for 600 frames,
    write frames/prof.bin (addresses) and frames/prof.maps, then exit.  profile.py reads them. */
 #define _GNU_SOURCE
-#ifdef _WIN32                                /* the sampling profiler is for the WSL build only */
+#if defined _WIN32 || defined PLAT                                /* the sampling profiler is for the WSL build only */
 void prof_frame(unsigned long frame) { (void)frame; }
 #else
 #include <signal.h>

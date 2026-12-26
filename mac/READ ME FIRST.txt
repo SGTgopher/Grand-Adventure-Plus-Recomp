@@ -1,0 +1,56 @@
+GA+ RECOMP FOR MAC (experimental)
+For Intel Macs with macOS 11.3 or later. Made and tried on one: a 2017 MacBook Pro with Ventura.
+Macs with Apple silicon (M1 and later) need Rosetta. Nobody has tried that yet.
+
+This folder was made by GA+ Recomp on Windows and holds your own installed games. Keep it to yourself.
+
+
+SETTING UP (once)
+1. Copy the whole folder "GA+ Recomp Mac" into your home folder on the Mac (about 2 GB). Not into iCloud Drive.
+2. Open Terminal, type  bash  and a space, drag Play.command into the window, press Return.
+   (Double-clicking Play.command also works if the Mac allows it.)
+3. If a window offers to install Apple's Command Line Tools: Install, wait until it is done, then do step 2 again.
+4. The launcher opens: choose the options and press Play. The first time, the game is compiled on your Mac: several minutes, and the fans will
+   run. This is needed once, for all games and voices together. After that it starts at once.
+   Only the games you had installed on Windows can be played.
+
+
+THE LAUNCHER AND THE MENU BAR
+From then on open "GA+ Recomp.app" in this folder. Keep it in this folder; an alias of it can go anywhere.
+While playing, the menu bar has Game (pause, next frame, screenshot), Picture and Volume. In full screen, move the pointer to the
+top of the screen to see it. What you change there is kept for the next time. Screenshots go into the folder "screenshots".
+Cmd+P pause, Cmd+N next frame, Cmd+S screenshot, Cmd+F full screen, Cmd+W widescreen, Cmd+Q quit.
+There is also a menu in Terminal:  bash Play.command --text
+
+Full screen has its own Space: swipe left or right with three fingers (or Ctrl and an arrow key) for the desktop, and back. The game goes
+on meanwhile; Cmd+P first pauses it.
+
+The game runs at its own 60 pictures a second. The frame rates above 60 and the other renderers are in the Windows version only.
+If it is slow: set Resolution to 1x and Edge smoothing to Off.
+
+
+SAVE FILES
+"Save file" in the launcher chooses the memory card, "Manage..." makes, imports, renames and deletes them, up to five. A Dolphin card
+(.raw) or a single save (.gci) can be imported; the file you pick is only copied. Deleted ones go to saves/deleted. One save works in every
+version of the game. Your saves were copied from Windows when the folder was made; from then on the two do not share them.
+
+
+CONTROLLERS
+DualSense or DualShock 4, by USB: plug it in. DualSense by Bluetooth: hold Create and PS until the light blinks, then choose it in System Settings > Bluetooth.
+    Cross A     Circle X     Square B     Triangle Y
+    Options Start     L1 or L2 L     R1 or R2 R     Create Z
+    This is the layout of the PS2 version: Cross attack, Circle attack upwards, Square grab, Triangle jump, L specials, R guard.
+    Left stick, right stick, directional buttons as they are
+Keyboard: arrows = directional buttons, W A S D = stick, J A, K B, L X, I Y, H Z, U L, O R, Return = Start.
+Esc or Cmd+Q ends the game.
+
+
+UPDATING
+Make the folder again with the new version of GA+ Recomp on Windows (Discs tab, "Make a Mac folder...") and copy it over the one on the Mac.
+Leave out the folder "saves" when you copy, or the saves from the Mac are replaced.
+
+
+IF SOMETHING GOES WRONG
+Report it at https://github.com/SGTgopher/Grand-Adventure-Plus-Recomp/issues with these files from this folder: last_build.txt, last_game.txt
+and, if compiling failed, the files ending in .log from builds/game/src. They hold no game data.
+Never attach the folders installed, builds, textures, sharp_textures or saves.

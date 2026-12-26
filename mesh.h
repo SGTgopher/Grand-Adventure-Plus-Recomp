@@ -95,6 +95,7 @@ static int nmeshes;
 
 static void mesh_setup(void) {                   /* the renderer's context; buffers are shared with the drawing thread's */
     meshes = calloc(NMESH, sizeof *meshes);
+    if (card) return;
     glGenBuffers(1, &arena);
     glBindBuffer(0x8C2A, arena);
     glBufferData(0x8C2A, (long)ARENA_TEXELS * 16, 0, 0x88E4 /* GL_STATIC_DRAW */);
@@ -283,11 +284,17 @@ static size_t mesh_run(const uint8_t* p, size_t n) {
         static unsigned have;
         if (size + nums > have) room = realloc(room, (have = size + nums) * 16);
         mesh_unpack(m, room, &r);
-        glBindBuffer(0x8C2A, arena);
-        glBufferSubData(0x8C2A, (long)arena_used * 16, (long)size * 16, room);
+        if (card) card->arena(arena_used, size, room);
+        else {
+            glBindBuffer(0x8C2A, arena);
+            glBufferSubData(0x8C2A, (long)arena_used * 16, (long)size * 16, room);
+        }
         run_triangles(&r, room);
-        glBindBuffer(GL_ARRAY_BUFFER, numbers);
-        glBufferSubData(GL_ARRAY_BUFFER, (long)numbers_used * 4, (long)nums * 4, room);
+        if (card) card->numbers(numbers_used, nums, room);
+        else {
+            glBindBuffer(GL_ARRAY_BUFFER, numbers);
+            glBufferSubData(GL_ARRAY_BUFFER, (long)numbers_used * 4, (long)nums * 4, room);
+        }
         m->base = arena_used, m->tri = numbers_used, m->gen = arena_gen, arena_used += size, numbers_used += nums, in_dyn = 0;
         mesh_new += r.count;
     }
@@ -382,7 +389,7 @@ static void mesh_send(List* l, List* before, float a) {
         glVertexAttribPointer(0, 1, GL_FLOAT, 0, 16, 0);
         glBindBuffer(0x8893 /* GL_ELEMENT_ARRAY_BUFFER */, i ? l->buf[4] : numbers);
     }
-    glBindVertexArray(0);
+    glBindVertexArray(plain_vao);
 }
 static void mesh_show(const MeshDraw* d, const Prog* p) {
     glUniform4iv(p->now, 1, d->at);

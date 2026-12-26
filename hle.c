@@ -71,6 +71,33 @@ void hle_fn_8016CC40(CPU* c) {
     orig_fn_8016CC40(c);
 }
 
+/* Draws a menu sprite: +14 its texture group, +18 the slot in it.  The original looks whether the slot exists, not whether its picture is there yet: a
+   thread of the game unpacks them meanwhile, and normally wins.  On a PC that is busy it may not (the portraits of the character select), and
+   the game stopped at address 0.  Until the picture is there the sprite is left out. */
+void orig_fn_801C8488(CPU*);
+void hle_fn_801C8488(CPU* c) {
+    int group = (int16_t)r32(c, c->r[3] + 12), slot = (int16_t)r32(c, c->r[3] + 16);
+    uint32_t table = group >= 0 && group < 64 ? r32(c, 0x803e3248u + 4 * group) : 0, first = table ? r32(c, table) : 0;
+    if (first && !r32(c, first + 24 * slot)) {
+        static int told;
+        if (!told++) printf("[host] a picture of the menu is not loaded yet: drawn later\n");
+        return;
+    }
+    orig_fn_801C8488(c);
+}
+
+/* The main loop's drawing, and the last call of its step: realdraw.c (REAL) draws in between instead */
+void orig_fn_80258EE8(CPU*);
+void orig_fn_80252030(CPU*);
+void real_step(CPU*);
+int real_skips(void);
+void hle_fn_80258EE8(CPU* c) { if (!real_skips()) orig_fn_80258EE8(c); }
+void hle_fn_80252030(CPU* c) {
+    int step = c->lr == 0x8007f3bcu;
+    orig_fn_80252030(c);
+    if (step) real_step(c);
+}
+
 /* GXSetProjection(matrix, type).  Grand Adventure+'s Widescreen setting (bits 3-4 of an options byte) means here "stretch 2D over the
    width"; it goes to the renderer in the stream, in a register the console does not have.  Some 2D is drawn with 3D cameras: the
    patcher's own list (its widescreen.py).  2 = this is one of them, 1 = stretch what is flat, 0 = no; 3 = not stretched, and the menu

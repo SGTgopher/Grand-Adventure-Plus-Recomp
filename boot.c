@@ -2,7 +2,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <unistd.h>
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
 #include "plat.h"
 #else
 #include <execinfo.h>
@@ -43,10 +43,10 @@ void trap(CPU* c, uint32_t pc, const char* why) {
     _exit(1);
     longjmp(out, 1);
 }
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
 #include <pthread.h>
 static void on_crash(unsigned code, unsigned long long place) {      /* the program itself failed, not the game's own checks */
-    printf("STOPPED: the program crashed (Windows error %08X at +%#llx)\n", code, place);
+    printf("STOPPED: the program crashed (signal %u, memory address %#llx; the lines above say where)\n", code, place);
     printf("  last hardware register %#x\n", mmio_last);
     backtrace_ring();
     stats();
@@ -111,9 +111,13 @@ static void load_dol(const char* path) {
 }
 
 int variant;
+#ifdef PLAT
+int game_main(int argc, char** argv) {       /* called on a thread of its own: a Mac wants the first one for the window */
+#else
 int main(int argc, char** argv) {
+#endif
     if (getenv("VARIANT")) variant = atoi(getenv("VARIANT"));
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     plat_init();
     setvbuf(stdout, 0, _IONBF, 0);
     plat_on_crash(on_crash);
@@ -133,7 +137,7 @@ int main(int argc, char** argv) {
     runtime_init(&cpu);
     if (argc > 2) disc_open(argv[2]);
     { void exi_init(const char*); exi_init(getenv("MEMCARD")); }
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     if (getenv("PLAY")) {
         pthread_t t;
         gx_thread_start();

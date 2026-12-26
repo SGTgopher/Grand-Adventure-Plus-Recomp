@@ -186,7 +186,7 @@ def translate(pc, w, own, tables):
     if op == 47: return ' '.join(f'w32(c, {ea_d} + {4 * (i - d)}u, c->r[{i}]);' for i in range(d, 32))
     if op in range(48, 56):
         upd = f' {R(a)} = ea;' if op & 1 else ''
-        body = {48: f'{F(d)} = {P(d)} = u2f(r32(c, ea));', 50: f'{F(d)} = u2d(r64(c, ea));',
+        body = {48: f'{F(d)} = {P(d)} = u2f(rfl(c, ea));', 50: f'{F(d)} = u2d(r64(c, ea));',
                 52: f'w32(c, ea, f2u({F(d)}));', 54: f'w64(c, ea, d2u({F(d)}));'}[op & ~1]
         return f'{{ uint32_t ea = {ea_d}; {body}{upd} }}'
     if op in (56, 57, 60, 61):                      # psq_l, psq_lu, psq_st, psq_stu
@@ -230,7 +230,7 @@ def translate(pc, w, own, tables):
         if xo == 662: return f'w32(c, {ea_x}, __builtin_bswap32({R(d)}));'
         if xo == 918: return f'w16(c, {ea_x}, __builtin_bswap16((uint16_t){R(d)}));'
         if xo == 631: return f'{{ uint32_t ea = {ea_x}; {F(d)} = u2d(r64(c, ea)); {R(a)} = ea; }}'
-        if xo == 535: return f'{F(d)} = {P(d)} = u2f(r32(c, {ea_x}));'
+        if xo == 535: return f'{F(d)} = {P(d)} = u2f(rfl(c, {ea_x}));'
         if xo == 599: return f'{F(d)} = u2d(r64(c, {ea_x}));'
         if xo == 663: return f'w32(c, {ea_x}, f2u({F(d)}));'
         if xo == 727: return f'w64(c, {ea_x}, d2u({F(d)}));'

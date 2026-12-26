@@ -3,7 +3,7 @@
 #include <setjmp.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
 #include "plat.h"
 #else
 #include <ucontext.h>
@@ -16,7 +16,7 @@
 #define MAX_FIBERS 64
 #define STACK (8 << 20)
 typedef struct {
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     void* host;
 #else
     ucontext_t host;
@@ -88,7 +88,7 @@ void hle_OSLoadContext(CPU* c) {
         if (i == nfib) nfib++;
         fib[i].ctx = ctx;
         fib[i].dead = fib[i].irq = 0;
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
         if (fib[i].host) plat_fiber_free(fib[i].host);
         fib[i].host = plat_fiber_new(thread_start, i, STACK);
 #else
@@ -106,7 +106,7 @@ void hle_OSLoadContext(CPU* c) {
         fib[from].irq = in_irq;
         cur = i;
         in_irq = fib[i].irq;
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
         if (!fib[from].host) fib[from].host = plat_fiber_main();    /* only the first thread has none yet */
         plat_fiber_switch(fib[i].host);
 #else
@@ -196,7 +196,7 @@ void startup_hide(int on) {
     }
     done = 1;
     gx_drain();                              /* the renderer has passed the last hidden frame */
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     extern int window_up;                    /* no sound before there is a window */
     for (int i = 0; i < 3000 && !__atomic_load_n(&window_up, __ATOMIC_ACQUIRE); i++) plat_sleep_us(1000);
 #endif
@@ -212,7 +212,7 @@ int paused, pause_steps;
 int gpu_waiting(void);
 void read_launcher(void);
 void pause_here(void) {
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     static int run;
     if (!__atomic_load_n(&paused, __ATOMIC_RELAXED) || !realtime || hidden) { run = 0; return; }
     if (run > 0 && --run > 0) return;
@@ -225,6 +225,11 @@ void pause_here(void) {
     }
     host_base -= host_ticks() - before;
 #endif
+}
+extern int real_drawing;
+uint64_t real_clock(uint64_t* retrace) {     /* realdraw.c */
+    if (retrace) *retrace = next_retrace - 675000;
+    return host_ticks();
 }
 void gx_pump(void);
 void gpu_events(void);
@@ -252,12 +257,24 @@ static void audio_poll(void) {
 void guest_poll(CPU* c) {
     cpu_ptr = c;
     poll_count = POLL_EVERY;
+    if (real_drawing) {                      /* realdraw.c: memory is not as the step left it.  Only the sound goes on, which looks at none of that */
+        uint8_t was = float_gen;
+        uint64_t now = host_ticks();
+        if (now > timebase) timebase = now;
+        aram_dma();
+        audio_poll();
+        float_gen = 0;
+        for (int n = 5; n < 8 && !in_irq && (c->msr & 0x8000u); n++)
+            if (pending >> n & 1 && !((r32(c, 0x800000c4) | r32(c, 0x800000c8)) & (0x80000000u >> n))) { pending &= ~(1u << n); deliver(c, n); break; }
+        float_gen = was;
+        return;
+    }
     if (realtime) {                          /* playing: the guest clock follows the PC's */
         gx_pump();
         /* No guest thread is runnable: do not spin a CPU core.  But never nap inside an interrupt, which often comes while all
            threads wait: the memory card's checksums run there, and the sound buffer repeated (a buzz) until they were done. */
         int idle = !r32(c, 0x800000e4) && !in_irq && (c->msr & 0x8000u);
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
         if (idle) plat_sleep_us(300);
 #else
         if (idle) usleep(300);
@@ -420,7 +437,7 @@ void disc_open(const char* path) {
 void runtime_init(CPU* c) {
     cpu_ptr = c;
     c->spr[22] = NO_DEC;
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     fib[0].host = plat_fiber_main();
 #endif
     realtime = getenv("PLAY") != 0;

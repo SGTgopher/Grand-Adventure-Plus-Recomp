@@ -3,7 +3,7 @@
    "S ..." settings (gpu.c), "Q" to quit) and, for tests, PAD_SCRIPT="300:100,360:0" (frame:hex buttons).  Rumble goes back as "[rumble] port cmd".
    PADLOG=1 prints what the game is given, when it changes. */
 #include <unistd.h>
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
 #include "plat.h"
 #else
 #include <fcntl.h>
@@ -12,18 +12,18 @@
 #include "input.h"
 extern unsigned long stat_frames;
 PadState pad_keys, pad_host;
-static PadState others[3];                  /* ports 2-4: adapter controllers */
-static int plugged[3];
+PadState others[3];                         /* ports 2-4 */
+int plugged[3];
 
 void read_launcher(void) {
     static char buf[512];
     static int n;
-#ifndef _WIN32
+#if !defined _WIN32 && !defined PLAT
     static int set;
     if (!set) { set = 1; fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK); }
 #endif
     for (;;) {
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
         int got = plat_stdin(buf + n, sizeof buf - 1 - n);
 #else
         int got = read(0, buf + n, sizeof buf - 1 - n);
@@ -114,6 +114,10 @@ void hle_PADControlMotor(CPU* c) {           /* port, command: 0 stop, 1 rumble,
     int on = c->r[4] == 1;
     if (port < 4 && motor[port] != on && getenv("PLAY")) {
         motor[port] = on;
+#ifdef PLAT
+        plat_rumble(port, on);
+#else
         printf("[rumble] %u %d\n", port, on);
+#endif
     }
 }

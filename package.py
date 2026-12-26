@@ -8,9 +8,10 @@ import glob, os, re, shutil, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gamesetup, library
+MAC = 'mac'                                                  # the Mac program's own files, a folder
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FILES = ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', *gamesetup.SOURCES, *gamesetup.HEADERS, 'run.sh', 'gamesetup.py', 'library.py', 'pieces.py', 'games_ui.py', 'look.py', 'gui_art.py', 'memcard.py',
+FILES = ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', 'card_d3d11.c', 'card_vulkan.c', 'card_vulkan.glsl', *gamesetup.SOURCES, *gamesetup.HEADERS, 'run.sh', 'gamesetup.py', 'library.py', 'pieces.py', 'macfolder.py', 'games_ui.py', 'look.py', 'gui_art.py', 'memcard.py',
          'launcher.py', 'gcadapter.py', 'speaker.py', 'sharp.py', 'helpline.py', 'Play.bat', 'README.md', 'TECHNICAL.md',
          'build_exe.py', 'GA_Recomp.ico', 'GA_Game.ico']
 
@@ -34,7 +35,7 @@ def compiler_parts(gcc):
                 parts.add(dll)
                 todo.append(dll)
     flags = [*gamesetup.FLAGS.replace('-I.', '').split(), '-I' + HERE, '-I' + os.path.dirname(out)]
-    sources = [os.path.join(HERE, f) for f in [*gamesetup.SOURCES, 'plat_win.c', 'gpu.c']] + [os.path.join(out, 'code00.c'), os.path.join(out, 'table.c')]
+    sources = [os.path.join(HERE, f) for f in [*gamesetup.SOURCES, 'plat_win.c', 'card_d3d11.c', 'card_vulkan.c', 'gpu.c']] + [os.path.join(out, 'code00.c'), os.path.join(out, 'table.c')]
     with tempfile.TemporaryDirectory() as folder:
         src = os.path.join(folder, 'src')
         shutil.copytree(out, os.path.join(src, 'out'), ignore=shutil.ignore_patterns('*.c'))
@@ -92,6 +93,8 @@ def main(out):
         shutil.copy2(os.path.join(HERE, name), os.path.join(out, name))
     shutil.rmtree(os.path.join(out, 'textures'), ignore_errors=True)       # no pictures an older version had
     shutil.copytree(os.path.join(HERE, 'textures'), os.path.join(out, 'textures'), dirs_exist_ok=True)
+    shutil.rmtree(os.path.join(out, 'mac'), ignore_errors=True)
+    shutil.copytree(os.path.join(HERE, 'mac'), os.path.join(out, 'mac'))
     shutil.copy2(gamesetup.symbols_file(), os.path.join(out, 'symbols.txt'))
     source = os.path.dirname(library.patcher())              # its folder name tells the round
     folder = os.path.join(out, 'patcher', os.path.basename(source))

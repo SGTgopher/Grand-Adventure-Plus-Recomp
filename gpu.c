@@ -6,6 +6,11 @@
 #include "out/funcs.h"
 #include "input.h"
 #include "player_gl.h"
+#include "card.h"
+#if defined _WIN32 && !defined PLAT
+#define WINDOWS_CARDS                            /* Direct3D and Vulkan (card_d3d11.c, card_vulkan.c) */
+#endif
+static const Card* card;                         /* the graphics layer that draws; 0 = OpenGL, which is built in here */
 #include "texpack.h"
 #include "diffs.h"
 
@@ -21,12 +26,13 @@ static void help_open(const char* path) {
     help_have = fread(help_line, 1, sizeof help_line, f) == sizeof help_line;
     fclose(f);
 }
+#include <stdarg.h>
 #include <time.h>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 
-#ifndef _WIN32
+#if !defined _WIN32 && !defined PLAT
 typedef void* GLXContextPtr;
 static Display* dpy;
 static GLXContextPtr main_context;
@@ -68,7 +74,13 @@ static __thread int fbo_made;
 typedef struct { GLuint id; GLint nstage, cin, ain, cop, aop, ord, kc, creg, atest, alogic, tex, ztex, zw, before, part, now, was, kind, view, arena, dyn0, dyn1, xf0, xf1; } Prog;
 static Prog progs[4];                            /* finished vertices, the same with depth from a texture; the two for meshes (mesh.h) */
 static int card_geometry;                        /* the vertex shader also transforms and lights */
-#define RECORDS (interp || card_geometry)        /* a frame is written down first and drawn from that (interp.h) */
+/* Without pictures in between, too, a frame can be written down first: the game then only waits until its memory has been read, and goes
+   on while this thread hands the frame to the graphics driver (gpu_later).  Apple's OpenGL takes several milliseconds for that. */
+static int later;
+#define RECORDS (interp || card_geometry || later)       /* a frame is written down first and drawn from that (interp.h) */
+/* of these, the simplest: finished vertices, each once, straight into the frame's list, and triangles as vertex numbers */
+#define PLAIN (later && !interp && !card_geometry && !card_blends)
+static void drop_texture(GLuint id);
 static int card_blends;                          /* the vertex shader moves things between two game frames (interp.h), not the processor */
 int window_up;                                   /* the window has shown its first (black) picture */
 unsigned long gpu_frames, gpu_draws, gpu_shown;
@@ -77,6 +89,7 @@ static int xf_dirty, nmeshes;
 static unsigned vtx_epoch, arena_used;
 static unsigned long mesh_drawn, mesh_kept, mesh_new, mesh_hashed;
 static void mesh_setup(void);
+static void special_open(void);
 
 #define EFB_W 640
 #define EFB_H 528
@@ -180,6 +193,7 @@ static GLuint shader(GLenum kind, const char* head, const char* src) {
 }
 
 static GLuint new_texture(int w, int h, const void* px) {
+    if (card) return card->texture(w, h, (void*)px, 0);
     GLuint t;
     glGenTextures(1, &t);
     glActiveTexture(GL_TEXTURE0 + 8);
@@ -190,8 +204,17 @@ static GLuint new_texture(int w, int h, const void* px) {
     return t;
 }
 
+static void drop_texture(GLuint id);
 /* frame buffer objects belong to a GL context (what is in them is shared): every drawing thread makes its own */
+static __thread GLuint plain_vao;                /* what "no vertex array object" is elsewhere; each context (thread) has its own */
+static void own_vao(void) {
+#ifdef GL_CORE
+    if (!plain_vao) glGenVertexArrays(1, &plain_vao);
+    glBindVertexArray(plain_vao);
+#endif
+}
 static void make_fbos(void) {
+    own_vao();
     if (fbo_made == fbo_serial) return;
     if (fbo_made) { glDeleteFramebuffers(1, &fbo); glDeleteFramebuffers(1, &copy_fbo); if (solid_fbo) glDeleteFramebuffers(1, &solid_fbo); solid_fbo = 0; }
     fbo_made = fbo_serial;
@@ -228,7 +251,8 @@ static int env_int(const char* name, int def, int lo, int hi) {
 }
 
 /* What the launcher's Graphics page and Textures choose.  It can change while the game runs: gpu_settings, settings_apply */
-typedef struct { int scale, wide, w, h, full, aa, fps, show, counter, look, volume; } Settings;      /* look: 0 the game's textures, 1 recoloured, 2 and pictures */
+typedef struct { int scale, wide, w, h, full, aa, fps, show, counter, look, volume, native; } Settings;      /* look: 0 the game's textures, 1 recoloured, 2 and pictures;
+   native: above 60 the game draws every picture itself, in fights (realdraw.c); else pictures are made in between (interp.h) */
 static Settings now_set, new_set;
 static int set_waiting;
 static pthread_mutex_t set_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -258,13 +282,18 @@ static void set_sizes(const Settings* s) {
     fb_h = (int)(EFB_H * ky + 0.5f);
 }
 
+extern volatile int real_cap;                    /* realdraw.c: pictures a second, 0 = off */
+static int later_always;                         /* the game never waits for the drawing (LATER) */
 /* FPS: the most pictures a second; 0 = the monitor's rate */
 static void set_rate(const Settings* s) {
     show_every = s->show <= 30 ? 2 : 1, shown_rate = 60, step_ns = 0;
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     int refresh = plat_refresh_rate(), cap = s->fps;
     if (!cap || cap > refresh) cap = refresh;
-    interp = cap > 60;
+    interp = cap > 60 && !s->native;
+    real_cap = cap > 60 && s->native ? cap : 0;
+    if (real_cap) shown_rate = cap;
+    later = later_always || real_cap;                       /* the game goes on as soon as its picture is written down */
     if (interp) {
         show_every = 1;
         shown_rate = cap;
@@ -276,6 +305,7 @@ static void set_rate(const Settings* s) {
 
 /* what is drawn into; the sizes and samples may be other than before */
 static void set_targets(void) {
+    if (card) { card->targets(fb_w, fb_h, samples, win_w, win_h); return; }
     static int made_w, made_h;
     if (!fbo_color) { fbo_color = new_texture(fb_w, fb_h, 0); glGenRenderbuffers(1, &fbo_depth); }
     else {
@@ -300,7 +330,7 @@ static void set_targets(void) {
     }
 }
 
-/* "S scale wide w h full aa fps show counter look volume" from the launcher (game thread); w = 0: the screen's size */
+/* "S scale wide w h full aa fps show counter look volume native" from the launcher (game thread); w = 0: the screen's size */
 static void settings_take(const Settings* s) {
     pthread_mutex_lock(&set_mu);
     new_set = *s;
@@ -310,9 +340,9 @@ static void settings_take(const Settings* s) {
     volume = s->volume;
 }
 void gpu_settings(const char* line) {
-    Settings s;
-    if (sscanf(line, "%d %d %d %d %d %d %d %d %d %d %d", &s.scale, &s.wide, &s.w, &s.h, &s.full, &s.aa, &s.fps, &s.show, &s.counter, &s.look, &s.volume) != 11) return;
-#ifdef _WIN32
+    Settings s = {0};
+    if (sscanf(line, "%d %d %d %d %d %d %d %d %d %d %d %d", &s.scale, &s.wide, &s.w, &s.h, &s.full, &s.aa, &s.fps, &s.show, &s.counter, &s.look, &s.volume, &s.native) < 11) return;
+#if defined _WIN32 || defined PLAT
     if (s.w < 1 || s.h < 1) plat_screen(&s.w, &s.h);
 #endif
     if (s.w < 1 || s.h < 1 || s.scale < 0 || s.scale > 8 || s.aa < 0 || s.aa > 8 || s.volume < 0 || s.volume > 100) return;
@@ -320,7 +350,7 @@ void gpu_settings(const char* line) {
 }
 int gpu_waiting(void) { return __atomic_load_n(&set_waiting, __ATOMIC_RELAXED) || __atomic_load_n(&shot_wanted, __ATOMIC_RELAXED); }
 
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
 static Settings settings_copy(void) {
     pthread_mutex_lock(&set_mu);
     Settings s = new_set;
@@ -336,7 +366,7 @@ int menu_get(int what) {
     case SET_SIZE: return s.full ? 0 : s.w << 16 | s.h;
     case SET_FULL: return s.full;
     case SET_AA: return s.aa;
-    case SET_RATE: return s.show <= 30 ? 30 : s.fps;
+    case SET_RATE: return s.show <= 30 ? 30 : s.fps == 60 ? 60 : s.fps | (s.native ? RATE_NATIVE : 0);
     case SET_COUNTER: return s.counter;
     case SET_LOOK: return s.look;
     case SET_VOLUME: return s.volume;
@@ -374,13 +404,13 @@ void menu_set(int what, int value) {
         }
         break;
     case SET_AA: s.aa = value; break;
-    case SET_RATE: s.fps = value == 30 ? 60 : value, s.show = value == 30 ? 30 : 60; break;
+    case SET_RATE: s.native = (value & RATE_NATIVE) != 0, value &= ~RATE_NATIVE, s.fps = value == 30 ? 60 : value, s.show = value == 30 ? 30 : 60; break;
     case SET_COUNTER: s.counter = value; break;
     case SET_LOOK: s.look = value; break;
     case SET_VOLUME: s.volume = value; break;
     }
     settings_take(&s);
-    printf("[set] %d %d %d %d %d %d %d %d %d %d %d\n", s.scale, s.wide, s.w, s.h, s.full, s.aa, s.fps, s.show, s.counter, s.look, s.volume);   /* the launcher remembers it */
+    printf("[set] %d %d %d %d %d %d %d %d %d %d %d %d\n", s.scale, s.wide, s.w, s.h, s.full, s.aa, s.fps, s.show, s.counter, s.look, s.volume, s.native);   /* the launcher remembers it */
 }
 #endif
 
@@ -401,15 +431,37 @@ void gpu_init(void) {
     window_size[0] = win_w, window_size[1] = win_h;
     const char* out_size = getenv("OUT");                       /* "3440x1440": full screen at that size */
     if (out_size && sscanf(out_size, "%dx%d", &win_w, &win_h) == 2) full = 1;
+#ifdef PLAT
+    if (out_size && !strcmp(out_size, "screen")) { plat_screen(&win_w, &win_h); full = 1; }
+#endif
     now_set = (Settings){scale, wide, win_w, win_h, full, env_int("AA", 4, 0, 8), env_int("FPS", 0, 0, 500), env_int("SHOW_FPS", 60, 30, 60),
-                         env_int("COUNTER", 0, 0, 4), now_set.look, env_int("VOLUME", 100, 0, 100)};
+                         env_int("COUNTER", 0, 0, 4), now_set.look, env_int("VOLUME", 100, 0, 100), env_int("NATIVE", 0, 0, 1)};
     new_set = now_set;
     volume = now_set.volume;
     samples = now_set.aa, counter_place = now_set.counter;
     set_sizes(&now_set);
     set_rate(&now_set);
-#ifdef _WIN32
-    plat_window(win_w, win_h, full, "One Piece Grand Adventure (recompiled)");
+#if defined _WIN32 || defined PLAT
+#ifdef WINDOWS_CARDS
+    const char* layer = getenv("RENDERER");                     /* "d3d11", "vulkan"; anything else, or a PC that cannot: OpenGL */
+    const Card* want = !layer ? 0 : !strcmp(layer, "d3d11") ? &card_d3d11 : !strcmp(layer, "vulkan") ? &card_vulkan : 0;
+    if (want) {
+        if (want->open()) card = want;
+        else printf("[host] %s cannot be used here: OpenGL instead\n", want->name);
+    }
+#endif
+    void* window = plat_window(win_w, win_h, full, "One Piece Grand Adventure (recompiled)", !card);
+    if (card) {
+        printf("[host] window: %dx%d%s, picture drawn at %dx%d%s, up to %d pictures per second\n", win_w, win_h, full ? " full screen" : "",
+               (int)(512 * kx + 2 * margin), (int)(448 * ky), wide ? " (widescreen)" : "", shown_rate / show_every);
+        card_blends = card_geometry = 1;
+        mesh_setup();
+        set_targets();
+        card->window(window);
+        __atomic_store_n(&window_up, 1, __ATOMIC_RELEASE);
+        if (interp) { void start_drawer(void); start_drawer(); }
+        return;
+    }
 #else
     XInitThreads();
     dpy = XOpenDisplay(0);
@@ -439,7 +491,7 @@ void gpu_init(void) {
     printf("[host] window: %s, %dx%d%s, picture drawn at %dx%d%s, up to %d pictures per second\n", glGetString(0x1F01),
            win_w, win_h, full ? " full screen" : "", (int)(512 * kx + 2 * margin), (int)(448 * ky),
            wide ? " (widescreen)" : "", shown_rate / show_every);
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     if (env_int("CARD_BLEND", 1, 0, 1)) {             /* OpenGL 3.1, and room for a frame of any size we have seen */
         const char* version = (const char*)glGetString(0x1F02);
         GLint most = 0;
@@ -447,14 +499,22 @@ void gpu_init(void) {
         card_blends = most >= 5 << 20;
         card_geometry = card_blends && atof(version) >= 3.3 && glGenVertexArrays && glBindVertexArray && glBufferSubData && glUniform3iv && glUniform3fv && env_int("CARD_GEOMETRY", 1, 0, 1);
     }
+#ifdef PLAT
+#ifdef __APPLE__
+    later_always = env_int("LATER", 1, 0, 1);
+#else
+    later_always = env_int("LATER", 0, 0, 1);                   /* the test on Linux */
+#endif
+    later = later_always || real_cap;
+#endif
     printf("[host] models are transformed and lit by the %s\n", card_geometry ? "graphics card" : "processor");
     printf("[host] in-between pictures are worked out by the %s\n", card_blends ? "graphics card" : "processor");
 #endif
-    const char* head[2] = {"#version 130\n", "#version 130\n#define ZTEX\n"}, *head_blend[2] = {"#version 140\n", "#version 140\n#define ZTEX\n"};
+    const char* head[2] = {GLSL, GLSL "#define ZTEX\n"}, *head_blend[2] = {GLSL_BLEND, GLSL_BLEND "#define ZTEX\n"};
     for (int k = 0; k < (card_geometry ? 4 : 2); k++) {
         Prog* p = &progs[k];
         p->id = glCreateProgram();
-        glAttachShader(p->id, k > 1 ? shader(GL_VERTEX_SHADER, "#version 330\n", VS_MESH) : shader(GL_VERTEX_SHADER, card_blends ? "#version 140\n#define BLEND\n" : head[0], VS));
+        glAttachShader(p->id, k > 1 ? shader(GL_VERTEX_SHADER, "#version 330\n", VS_MESH) : shader(GL_VERTEX_SHADER, card_blends ? GLSL_BLEND "#define BLEND\n" : head[0], VS));
         glAttachShader(p->id, shader(GL_FRAGMENT_SHADER, k > 1 ? k == 2 ? "#version 330\n" : "#version 330\n#define ZTEX\n" : card_blends ? head_blend[k] : head[k], FS));
         static const char* names[] = {"pos", "col0", "col1", "tc0", "tc1", "tc2", "tc3", "from"};
         for (int i = 0; i < 7 + card_blends && k < 2; i++) glBindAttribLocation(p->id, i, names[i]);
@@ -469,13 +529,17 @@ void gpu_init(void) {
     }
 
     if (card_geometry) mesh_setup();
+    special_open();
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    GLint most = 8;
+    glGetIntegerv(0x8D57 /* GL_MAX_SAMPLES */, &most);
+    if (samples > most) samples = most;
     set_targets();
     glFlush();
     pthread_t t;
     if (pthread_create(&t, 0, presenter, 0)) exit(2);
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     if (interp) { void start_drawer(void); start_drawer(); }
 #endif
 }
@@ -488,8 +552,9 @@ static void key(unsigned long sym, int down) {
     static int held[4];                       /* stick: a d w s */
     for (int i = 0; i < (int)(sizeof map / sizeof *map); i++)
         if (map[i].sym == sym) pad_keys.buttons = down ? pad_keys.buttons | map[i].bit : pad_keys.buttons & ~map[i].bit;
-    const char* s = strchr("adws", sym < 128 ? (int)sym : '?');
-    if (s && *s) held[s - "adws"] = down;
+    static const char stick[] = "adws";
+    const char* s = sym && sym < 128 ? strchr(stick, (int)sym) : 0;
+    if (s) held[s - stick] = down;
     pad_keys.sx = 100 * (held[1] - held[0]);
     pad_keys.sy = 100 * (held[2] - held[3]);
     if (sym == 'u') pad_keys.lt = down ? 200 : 0;
@@ -497,7 +562,7 @@ static void key(unsigned long sym, int down) {
     if (sym == 0xff1b && down) (fflush(stdout), _exit(0));   /* Esc */
 }
 
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
 void plat_key(unsigned long sym, int down) { key(sym, down); }
 void plat_focus_lost(void) { pad_keys = (PadState){0}; }
 void plat_resized(int w, int h) { client_w = w; client_h = h; }
@@ -562,6 +627,38 @@ static float comp(const uint8_t* p, int f, int shift) {
     }
     return v / (float)(1u << shift);
 }
+
+/* n (1 to 3) of them at once.  May read up to 16 bytes from p on. */
+#ifdef __SSE4_1__
+#include <immintrin.h>
+static inline void comps(const uint8_t* p, int f, int shift, int n, float* o) {
+    __m128i v;
+    __m128 r;
+    switch (f) {
+    case 0: v = _mm_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)p)); break;
+    case 1: v = _mm_cvtepi8_epi32(_mm_loadl_epi64((const __m128i*)p)); break;
+    case 2: case 3: {
+        const __m128i turn = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, -1, -1, -1, -1, -1, -1, -1, -1);
+        v = _mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)p), turn);
+        v = f == 2 ? _mm_cvtepu16_epi32(v) : _mm_cvtepi16_epi32(v);
+        break;
+    }
+    default:
+        r = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)p), _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)));
+        goto out;
+    }
+    /* times 2^-shift: exactly the division in comp() */
+    r = _mm_mul_ps(_mm_cvtepi32_ps(v), _mm_castsi128_ps(_mm_set1_epi32((127 - shift) << 23)));
+out:
+    if (n == 1) _mm_store_ss(o, r);
+    else {
+        _mm_storel_pi((__m64*)o, r);
+        if (n == 3) _mm_store_ss(o + 2, _mm_movehl_ps(r, r));
+    }
+}
+#else
+static inline void comps(const uint8_t* p, int f, int shift, int n, float* o) { for (int c = 0; c < n; c++) o[c] = comp(p + c * CSIZE[f], f, shift); }
+#endif
 
 static void colour(const uint8_t* p, int f, float* o) {
     uint32_t v;
@@ -644,22 +741,13 @@ static Tex* tex_slot(uint32_t addr, int w, int h, int fmt, int tlut) {
     for (int i = 0; i < ntexs; i++)
         if (texs[i].addr == addr && texs[i].w == w && texs[i].h == h && texs[i].fmt == fmt && texs[i].tlut == tlut) return &texs[i];
     if (ntexs == NTEX) {                        /* full: start over */
-        for (int i = 0; i < ntexs; i++) glDeleteTextures(1, &texs[i].id);
+        for (int i = 0; i < ntexs; i++) drop_texture(texs[i].id);
         ntexs = 0;
     }
     texs[ntexs] = (Tex){addr, w, h, fmt, 0, tlut, 0, 0, 0};
     return &texs[ntexs++];
 }
 
-/* everything a batch of triangles is drawn with */
-typedef struct {
-    GLint nstage, alogic, atest[4], cin[16][4], ain[16][4], cop[16][4], aop[16][4], ord[16][4];
-    float kc[16][4], creg[4][4];
-    GLuint tex[8];
-    uint32_t mode[8], src[8], z, cm;
-    int cull, sc[4], ztype;                      /* ztype: 0 depth as drawn, else (operation << 2 | format) of the depth texture */
-    float zbias;
-} State;
 static State st;
 static void apply_state(const State* s, int mesh);
 
@@ -682,10 +770,13 @@ static GLuint pic_texture(int i) {
     if (!ready || pic_spent > PIC_BUDGET) return 0;
     uint64_t t0 = now_ns();
     pic_blend(p);
-    p->id = new_texture(p->pw, p->ph, p->px);
-    glGenerateMipmap(GL_TEXTURE_2D);
-    if (p->id < sizeof mipmapped) mipmapped[p->id] = 1;
-    free(p->px);
+    if (card) p->id = card->texture(p->pw, p->ph, p->px, 1);
+    else {
+        p->id = new_texture(p->pw, p->ph, p->px);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        if (p->id < sizeof mipmapped) mipmapped[p->id] = 1;
+        free(p->px);
+    }
     p->px = 0;
     p->state = 3;
     pic_spent += now_ns() - t0;
@@ -725,7 +816,9 @@ static GLuint texture_for(int m, uint32_t* mode_out, uint32_t* src_out) {
                     if (data == HELP_OLD)
                         for (int i = 0; i < 232 * 24; i++) pix[i] = (uint32_t)help_line[i] << 24;
                 }
+                if (t->id && later && !interp) drop_texture(t->id), t->id = 0;      /* what is written down but not drawn yet needs the old one */
                 if (!t->id) t->id = new_texture(w, h, pix);
+                else if (card) { drop_texture(t->id); t->id = new_texture(w, h, pix); }      /* the old one stays as it is for the frames that use it */
                 else {
                     glActiveTexture(GL_TEXTURE0 + 8);
                     glBindTexture(GL_TEXTURE_2D, t->id);
@@ -755,7 +848,6 @@ static void bind_texture(GLuint id, uint32_t mode, int unit) {
 }
 
 /* ------------------------------------------------------------------ vertices */
-typedef struct { float pos[4], col[2][4], tc[4][2]; } Out;
 typedef struct { float pos[3], nrm[3], col[2][4], tc[8][2]; int pn, tm[8]; } In;
 
 static void lit(const In* v, const float* eye, const float* n, int chan, int alpha, float* result) {
@@ -838,8 +930,12 @@ static inline void transform(const In* v, Out* o) {
         else if (row >= 5) { s[0] = v->tc[row - 5 > 7 ? 0 : row - 5][0]; s[1] = v->tc[row - 5 > 7 ? 0 : row - 5][1]; }
         int base = (v->tm[k] * 4) & 0xff;
         float t[3] = {0, 0, 1};
-        for (int r = 0; r < (info >> 1 & 1 ? 3 : 2); r++)
-            t[r] = xff(base + 4 * r) * s[0] + xff(base + 4 * r + 1) * s[1] + xff(base + 4 * r + 2) * s[2] + xff(base + 4 * r + 3);
+        /* written out: as a loop the compiler makes AVX2 "gather" loads of it, which Intel's Downfall fix made very slow */
+        #define ROW(r) (xff(base + 4 * (r)) * s[0] + xff(base + 4 * (r) + 1) * s[1] + xff(base + 4 * (r) + 2) * s[2] + xff(base + 4 * (r) + 3))
+        t[0] = ROW(0);
+        t[1] = ROW(1);
+        if (info >> 1 & 1) t[2] = ROW(2);
+        #undef ROW
         if (info >> 1 & 1 && t[2] != 0) { t[0] /= t[2]; t[1] /= t[2]; }
         o->tc[k][0] = t[0];
         o->tc[k][1] = t[1];
@@ -847,16 +943,21 @@ static inline void transform(const In* v, Out* o) {
 }
 
 /* ------------------------------------------------------------------ one draw call */
+static uint64_t mix(uint64_t h, const void* p, size_t n);
+#include "special.h"
 static void apply_state(const State* s, int mesh) {
-    const Prog* p = &progs[2 * mesh + (s->ztype != 0)];
+    const Prog* p = special_on && !interp && !mesh ? special_for(s) : &progs[2 * mesh + (s->ztype != 0)];
     glUseProgram(p->id);
+    if (p->nstage == -2) glUniform4fv(p->kc, s->nstage, s->kc[0]);
+    else {
     glUniform1i(p->nstage, s->nstage);
     glUniform4iv(p->cin, s->nstage, s->cin[0]); glUniform4iv(p->ain, s->nstage, s->ain[0]);
     glUniform4iv(p->cop, s->nstage, s->cop[0]); glUniform4iv(p->aop, s->nstage, s->aop[0]);
     glUniform4iv(p->ord, s->nstage, s->ord[0]); glUniform4fv(p->kc, s->nstage, s->kc[0]);
+    glUniform1i(p->alogic, s->alogic);
+    }
     glUniform4fv(p->creg, 4, s->creg[0]);
     glUniform4i(p->atest, s->atest[0], s->atest[1], s->atest[2], s->atest[3]);
-    glUniform1i(p->alogic, s->alogic);
     if (s->ztype) {
         static const float weights[4][4] = {{0, 0, 0, 1}, {1, 0, 0, 256}, {65536, 256, 1, 0}, {0}};      /* Z8, Z16, Z24X8 */
         glUniform2f(p->ztex, (float)(s->ztype >> 2), s->zbias);
@@ -954,11 +1055,38 @@ static void upload(const Out* v, int n) {
     vertex_layout();
 }
 
+/* a whole frame's vertices and their numbers: into one of four pairs of buffers in turn, which stay.  Asking for fresh memory every
+   frame (glBufferData) costs Apple's driver several milliseconds. */
+static void upload_frame(const Out* v, int n, const uint32_t* num, int nn) {
+    static struct { GLuint id[2]; long size[2]; GLsync used; } ring[4];
+    static int at;
+    if (ring[at].id[0]) ring[at].used = glFenceSync(GL_FENCE, 0);   /* everything drawn from the last ones is behind this */
+    at = (at + 1) % 4;
+    if (!ring[at].id[0]) glGenBuffers(2, ring[at].id);
+    if (ring[at].used) { glClientWaitSync(ring[at].used, 1, ~0ull); glDeleteSync(ring[at].used); ring[at].used = 0; }
+    for (int k = 0; k < 2; k++) {
+        const GLenum kind = k ? 0x8893 /* GL_ELEMENT_ARRAY_BUFFER */ : GL_ARRAY_BUFFER;
+        const long size = k ? (long)nn * sizeof *num : (long)n * sizeof *v;
+        const void* from = k ? (const void*)num : v;
+        glBindBuffer(kind, ring[at].id[k]);
+        if (ring[at].size[k] < size || !ring[at].size[k]) glBufferData(kind, ring[at].size[k] = size * 3 / 2 + 65536, 0, GL_STREAM_DRAW);
+        void* to = size ? glMapBufferRange(kind, 0, size, 0x0002 | 0x0004 | 0x0020 /* write, invalidate range, unsynchronized */) : 0;
+        if (to) { memcpy(to, from, size); glUnmapBuffer(kind); }
+        else if (size) glBufferSubData(kind, 0, size, from);
+    }
+    vertex_layout();
+}
+
 static void rec_batch(const Out* v, int n, const State* s);
 static void rec_draw(uint64_t key, int at, int n, int stored);
 static uint64_t mix(uint64_t h, const void* p, size_t n);
 
+static int npending;                              /* PLAIN: vertex numbers of the batch being collected */
+static void* plain_room(int vertices, uint32_t** numbers_, int more, int* first);
+static void plain_took(int vertices, int numbers_);
+static void plain_batch(int n, const State* s);
 static void flush(void) {
+    if (npending) { plain_batch(npending, &st); npending = 0; gpu_draws++; }
     if (!ntri) return;
     if (RECORDS) rec_batch(tri, ntri, &st);
     else {
@@ -972,9 +1100,15 @@ static void flush(void) {
 static size_t mesh_run(const uint8_t* p, size_t n);
 static void draw(int op, int count, const uint8_t* p, const Attr* lay, int nattr) {
     static In* in;
-    static Out* out;
-    if (!in) { in = malloc(65536 * sizeof *in); out = malloc(65536 * sizeof *out); tri = malloc(BATCH_MAX * sizeof *tri); }
+    static Out* own;
+    Out* out;
+    if (!in) { in = malloc(65536 * sizeof *in); own = malloc(65536 * sizeof *own); tri = malloc(BATCH_MAX * sizeof *tri); }
     Out ends[4];
+    #define BAR_MOST 128                                    /* pieces of the captains' bar */
+    const int plain_ = PLAIN;
+    uint32_t* num = 0;
+    int base = 0, nnum = 0, nout = count;
+    out = plain_ ? plain_room(count + 4 * BAR_MOST, &num, 3 * count + 6 * BAR_MOST, &base) : own;
     transform_setup();
     const uint8_t* start = p;
     for (int i = 0; i < count; i++) {
@@ -998,10 +1132,10 @@ static void draw(int op, int count, const uint8_t* p, const Attr* lay, int nattr
             switch (a->what) {
             case A_PNIDX: v->pn = s[0] & 63; break;
             case A_TIDX: if (a->slot < 4) v->tm[a->slot] = s[0] & 63; break;
-            case A_POS: for (int c = 0; c < a->n; c++) v->pos[c] = comp(s + c * CSIZE[a->f], a->f, a->shift); break;
-            case A_NRM: for (int c = 0; c < 3; c++) v->nrm[c] = comp(s + c * CSIZE[a->f], a->f, a->shift); break;
+            case A_POS: comps(s, a->f, a->shift, a->n, v->pos); break;
+            case A_NRM: comps(s, a->f, a->shift, 3, v->nrm); break;
             case A_COL0: case A_COL1: colour(s, a->f, v->col[a->what - A_COL0]); break;
-            default: for (int c = 0; c < a->n; c++) v->tc[a->what - A_TEX0][c] = comp(s + c * CSIZE[a->f], a->f, a->shift);
+            default: comps(s, a->f, a->shift, a->n, v->tc[a->what - A_TEX0]);
             }
         }
         transform(v, &out[i]);
@@ -1060,12 +1194,12 @@ static void draw(int op, int count, const uint8_t* p, const Attr* lay, int nattr
             if (!(out[i].tc[k][0] > -1e-3f && out[i].tc[k][0] < 1.001f && out[i].tc[k][1] > -1e-3f && out[i].tc[k][1] < 1.001f)) once = 0;
     if (once != one_picture) { one_picture = once; dirty = 1; }
     if (dirty || ntri + 3 * count + 6 * 64 > BATCH_MAX) { flush(); set_state(); dirty = 0; }
-    #define TRI(a, b, c) (ntri + 3 <= BATCH_MAX ? (tri[ntri++] = out[a], tri[ntri++] = out[b], tri[ntri++] = out[c]) : out[0])
+    #define TRI(a, b, c) if (plain_) num[nnum++] = base + (a), num[nnum++] = base + (b), num[nnum++] = base + (c); else (ntri + 3 <= BATCH_MAX ? (tri[ntri++] = out[a], tri[ntri++] = out[b], tri[ntri++] = out[c]) : out[0])
     int from = ntri;
     switch (op & 0xf8) {
     case 0x80: for (int i = 0; i + 3 < count; i += 4) { TRI(i, i + 1, i + 2); TRI(i, i + 2, i + 3); } break;
     case 0x90: for (int i = 0; i + 2 < count; i += 3) TRI(i, i + 1, i + 2); break;
-    case 0x98: for (int i = 0; i + 2 < count; i++) { if (i & 1) TRI(i + 1, i, i + 2); else TRI(i, i + 1, i + 2); } break;
+    case 0x98: for (int i = 0; i + 2 < count; i++) { if (i & 1) { TRI(i + 1, i, i + 2); } else { TRI(i, i + 1, i + 2); } } break;
     case 0xa0: for (int i = 1; i + 1 < count; i++) TRI(0, i, i + 1); break;
     default: return;                                        /* lines and points: not drawn */
     }
@@ -1084,11 +1218,20 @@ static void draw(int op, int count, const uint8_t* p, const Attr* lay, int nattr
                     q[i].pos[0] = ((a + right * BAR_END) * kx + margin) * (2.0f / fb_w) - 1;
                     q[i].tc[0][0] = edge + ((right ^ (k & 1) ^ 1) ? du : 0);
                 }
+                if (plain_) {
+                    if (nout + 4 > count + 4 * BAR_MOST) break;
+                    memcpy(out + nout, q, sizeof q);
+                    static const int two[6] = {0, 1, 2, 0, 2, 3};
+                    for (int i = 0; i < 6; i++) num[nnum++] = base + nout + two[i];
+                    nout += 4;
+                    continue;
+                }
                 if (ntri + 6 > BATCH_MAX) break;
                 tri[ntri++] = q[0], tri[ntri++] = q[1], tri[ntri++] = q[2], tri[ntri++] = q[0], tri[ntri++] = q[2], tri[ntri++] = q[3];
             }
     }
-    if (RECORDS) {
+    if (plain_) { if (nnum) plain_took(nout, nnum), npending += nnum; return; }
+    if (interp || card_geometry) {
         /* what marks this as the same object next frame: its textures and, for stored meshes, its vertex indices (the
            bytes themselves are in the stream); geometry written out in the stream changes every frame, so only its shape */
         uint64_t key = mix(0xcbf29ce484222325u, st.src, sizeof st.src);
@@ -1125,34 +1268,35 @@ static void copy_swizzle(uint32_t v, GLint* out) {
 #define PY(y) ((int)((y) * ky + 0.5f))
 /* The frame counter (COUNTER=1-4: top left, top right, bottom left, bottom right), drawn on the window itself in the presenter
    thread.  GAME is what the game finishes a second; the second line counts the pictures that reach the screen, when that is
-   something else: TOTAL with the ones made in between (interp.h), SHOWN with a cap of 30. */
-static void counter(int cw, int ch) {
+   something else: TOTAL with the ones made in between (interp.h), SHOWN with a cap of 30.  With realdraw.c the game does finish them all: NATIVE. */
+static const CardLabel* counter_label(int cw, int ch) {
     static const struct { char c; uint8_t row[7]; } font[] = {        /* 5 x 7, bit 4 = left */
         {'0', {14, 17, 19, 21, 25, 17, 14}}, {'1', {4, 12, 4, 4, 4, 4, 14}}, {'2', {14, 17, 1, 2, 4, 8, 31}}, {'3', {31, 2, 4, 2, 1, 17, 14}},
         {'4', {2, 6, 10, 18, 31, 2, 2}}, {'5', {31, 16, 30, 1, 1, 17, 14}}, {'6', {6, 8, 16, 30, 17, 17, 14}}, {'7', {31, 1, 2, 4, 8, 8, 8}},
         {'8', {14, 17, 17, 14, 17, 17, 14}}, {'9', {14, 17, 17, 15, 1, 2, 12}}, {'A', {14, 17, 17, 31, 17, 17, 17}}, {'E', {31, 16, 16, 30, 16, 16, 31}},
         {'F', {31, 16, 16, 30, 16, 16, 16}}, {'G', {14, 17, 16, 23, 17, 17, 15}}, {'H', {17, 17, 17, 31, 17, 17, 17}}, {'L', {16, 16, 16, 16, 16, 16, 31}},
         {'M', {17, 27, 21, 21, 17, 17, 17}}, {'N', {17, 17, 25, 21, 19, 17, 17}}, {'O', {14, 17, 17, 17, 17, 17, 14}}, {'P', {30, 17, 17, 30, 16, 16, 16}},
+        {'I', {14, 4, 4, 4, 4, 4, 14}}, {'V', {17, 17, 17, 17, 17, 10, 4}},
         {'S', {15, 16, 16, 14, 1, 1, 30}}, {'T', {31, 4, 4, 4, 4, 4, 4}}, {'W', {17, 17, 17, 21, 21, 21, 10}}};
     enum { W = 96, H = 20 };
     static int wide_px, high_px;
     int place = counter_place;
-    static GLuint tex;
+    static uint32_t px[20][96];
+    static CardLabel out = {96, 20, px[0]};
     static struct { uint64_t t; unsigned long game, shown; } was[2];    /* a second ago, half a second ago */
-    if (!place) return;
+    if (!place) return 0;
     uint64_t now = now_ns();
     if (!was[1].t || now - was[1].t >= 500000000u) {
         char text[2][24] = {"", ""};
         int two = interp || show_every > 1;
         if (was[0].t) {
             double s = (now - was[0].t) / 1e9;
-            snprintf(text[0], 24, two ? "GAME %.0f FPS" : "%.0f FPS", (gpu_frames - was[0].game) / s);
+            snprintf(text[0], 24, two ? "GAME %.0f FPS" : real_cap ? "NATIVE %.0f FPS" : "%.0f FPS", (gpu_frames - was[0].game) / s);
             if (two) snprintf(text[1], 24, interp ? "TOTAL %.0f FPS" : "SHOWN %.0f FPS", (gpu_shown - was[0].shown) / s);
         }
         was[0] = was[1];
         was[1].t = now, was[1].game = gpu_frames, was[1].shown = gpu_shown;
         static uint8_t ink[H][W];
-        static uint32_t px[H][W];
         memset(ink, 0, sizeof ink);
         wide_px = 0;
         high_px = two ? 18 : 9;
@@ -1172,21 +1316,55 @@ static void counter(int cw, int ch) {
                     if (y + b >= 0 && y + b < H && x + a >= 0 && x + a < W) edge |= ink[y + b][x + a];
                 px[y][x] = ink[y][x] ? 0xffffffffu : edge ? 0xff000000u : 0;
             }
-        if (!tex) {
-            tex = new_texture(W, H, px);
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTexEnvi(0x2300 /* GL_TEXTURE_ENV */, 0x2200 /* .._MODE */, 0x1E01 /* GL_REPLACE */);
-        } else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        out.fresh = 1;
     }
-    if (!wide_px) return;
+    if (!wide_px) return 0;
     int size = ch > 480 ? (ch + 240) / 360 : ch > 300 ? 2 : 1, gap = 4 * size, w = wide_px * size, h = high_px * size;
-    int x = place % 2 ? gap : cw - gap - w, y = place < 3 ? ch - gap - h : gap;      /* row 0 = bottom */
-    float l = 2.0f * x / cw - 1, r = 2.0f * (x + w) / cw - 1, b = 2.0f * y / ch - 1, t = 2.0f * (y + h) / ch - 1;
-    float u = (float)wide_px / W, v = (float)high_px / H;
+    out.x = place % 2 ? gap : cw - gap - w, out.y = place < 3 ? gap : ch - gap - h, out.pw = w, out.ph = h;
+    out.u = (float)wide_px / W, out.v = (float)high_px / H;
+    return &out;
+}
+static void counter(int cw, int ch) {
+    static GLuint tex;
+    CardLabel* o = (CardLabel*)counter_label(cw, ch);
+    if (!o) return;
+    if (!tex) {
+        tex = new_texture(o->w, o->h, o->px);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+#ifndef GL_CORE
+        glTexEnvi(0x2300 /* GL_TEXTURE_ENV */, 0x2200 /* .._MODE */, 0x1E01 /* GL_REPLACE */);
+#endif
+    } else if (o->fresh) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, o->w, o->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, o->px);
+    o->fresh = 0;
+    float l = 2.0f * o->x / cw - 1, r = 2.0f * (o->x + o->pw) / cw - 1, t = 1 - 2.0f * o->y / ch, b = 1 - 2.0f * (o->y + o->ph) / ch, u = o->u, v = o->v;
     glViewport(0, 0, cw, ch);
+#ifdef GL_CORE
+    static GLuint prog, corners;
+    if (!prog) {
+        prog = glCreateProgram();
+        glAttachShader(prog, shader(GL_VERTEX_SHADER, GLSL, "in vec4 at; out vec2 uv; void main() { gl_Position = vec4(at.xy, 0.0, 1.0); uv = at.zw; }\n"));
+        glAttachShader(prog, shader(GL_FRAGMENT_SHADER, GLSL, "in vec2 uv; out vec4 frag; uniform sampler2D pic; void main() { frag = texture(pic, uv); }\n"));
+        glBindAttribLocation(prog, 0, "at");
+        glLinkProgram(prog);
+        glGenBuffers(1, &corners);
+    }
+    float quad[6][4] = {{l, b, 0, v}, {r, b, u, v}, {r, t, u, 0}, {l, b, 0, v}, {r, t, u, 0}, {l, t, 0, 0}};
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "pic"), 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glBindBuffer(GL_ARRAY_BUFFER, corners);
+    glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 4, GL_FLOAT, 0, 16, 0);
+    glEnable(GL_BLEND);
+    glBlendFunc(0x302, 0x303);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisable(GL_BLEND);
+#else
     glEnable(GL_TEXTURE_2D);
     glEnable(GL_BLEND);
     glBlendFunc(0x302, 0x303);
@@ -1195,6 +1373,7 @@ static void counter(int cw, int ch) {
     glEnd();
     glDisable(GL_BLEND);
     glDisable(GL_TEXTURE_2D);
+#endif
 }
 
 /* Showing a picture waits for the graphics driver for several milliseconds, so a third thread does it, with its own
@@ -1202,7 +1381,7 @@ static void counter(int cw, int ch) {
    this one is simply not shown, and the game never waits. */
 static void* presenter(void* unused) {
     (void)unused;
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     plat_present_current();
     plat_swap_interval(1);
 #else
@@ -1216,13 +1395,14 @@ static void* presenter(void* unused) {
 #endif
     glClearColor(0, 0, 0, 1);                    /* the window is there, black, before the game starts to play (startup_hide) */
     glClear(GL_COLOR_BUFFER_BIT);
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     plat_swap();
 #else
     glXSwapBuffers(dpy, win);
 #endif
     glFinish();
     __atomic_store_n(&window_up, 1, __ATOMIC_RELEASE);
+    own_vao();
     GLuint read;
     glGenFramebuffers(1, &read);
     for (;;) {
@@ -1243,7 +1423,7 @@ static void* presenter(void* unused) {
                           w == win_w && h == win_h ? GL_NEAREST : GL_LINEAR);
         counter(cw, ch);
         GLsync used = glFenceSync(GL_FENCE, 0);
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
         plat_swap();
         if (interp) glFinish();                  /* no queue of pictures waiting at the driver */
 #else
@@ -1257,40 +1437,19 @@ static void* presenter(void* unused) {
     }
     return 0;
 }
-static void present(int x, int y, int w, int h, int sides) {
-    int vw = win_w, vh = win_w * 3 / 4;                     /* 4:3, centred; widescreen fills the window */
-    if (vh > win_h) { vh = win_h; vw = win_h * 4 / 3; }
-    int left = 0, right = (int)(2 * margin);
-    if (sides) left = (int)(margin + 0.5f), right = left;
-    else if (wide) { vw = win_w; vh = win_h; }
-    int dx = (win_w - vw) / 2, dy = (win_h - vh) / 2;
-    read_picture(PX(x), PY(y), PX(x + w) + (int)(2 * margin), PY(y + h));
-    pthread_mutex_lock(&front_mu);
-    int slot = front_shown == 0 ? 1 : 0;                    /* not the one on its way to the screen */
-    if (front_ready == slot) front_ready = -1;              /* an unshown older picture: replace it */
-    after(&front_free[slot]);
-    if (front_drawn[slot]) { glDeleteSync(front_drawn[slot]); front_drawn[slot] = 0; }
-    pthread_mutex_unlock(&front_mu);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy_fbo);
-    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, front[slot], 0);
-    glDisable(GL_SCISSOR_TEST);
-    glColorMask(1, 1, 1, 1);
-    glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glBlitFramebuffer(PX(x) + left, PY(y), PX(x + w) + right, PY(y + h), dx, dy + vh, dx + vw, dy, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-    if (sides == 1 && dx > 0) {                                  /* the column at each edge, drawn out to the side of the screen */
-        int a = PX(x) + left + 2, b = PX(x + w) + right - 3;
-        glBlitFramebuffer(a, PY(y), a + 1, PY(y + h), 0, dy + vh, dx, dy, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBlitFramebuffer(b, PY(y), b + 1, PY(y + h), dx + vw, dy + vh, win_w, dy, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    }
+static void read_shown(uint8_t* px) {            /* the finished picture, bottom row first */
+    if (card) { card->read(px); return; }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, copy_fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, win_w, win_h, GL_RGB, GL_UNSIGNED_BYTE, px);
+}
+static void save_shots(void) {
     static const char* shots;
     static int asked;
     if (!asked) { shots = getenv("SHOTS"); asked = 1; }
     if (shots && strtoul(shots, 0, 10) <= gpu_frames) {
         uint8_t* px = malloc((size_t)win_w * win_h * 3);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, copy_fbo);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, win_w, win_h, GL_RGB, GL_UNSIGNED_BYTE, px);
+        read_shown(px);
         char name[64];
         snprintf(name, sizeof name, "frames/shot_%06lu.ppm", strtoul(shots, 0, 10));
         FILE* f = fopen(name, "wb");
@@ -1311,16 +1470,58 @@ static void present(int x, int y, int w, int h, int sides) {
         time_t now = time(0);
         strftime(name, sizeof name - 8, "screenshots/GA_%Y-%m-%d_%H-%M-%S", localtime(&now));
         sprintf(name + strlen(name), "_%d", ++number);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, copy_fbo);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, win_w, win_h, GL_RGB, GL_UNSIGNED_BYTE, px);
+        read_shown(px);
+#ifdef __APPLE__
+        plat_shot(name, win_w, win_h, px);
+        int ok = 1;
+        free(px);
+#else
         FILE* f = fopen(name, "wb");
         int ok = f && fwrite(px, 1, n, f) == n;
         if (f) fclose(f);
         free(px);
+#endif
         if (ok) printf("[shot] %d %d %s\n", win_w, win_h, name);
         else printf("[host] the screenshot could not be written\n");
     }
+}
+static void present(int x, int y, int w, int h, int sides) {
+    int vw = win_w, vh = win_w * 3 / 4;                     /* 4:3, centred; widescreen fills the window */
+    if (vh > win_h) { vh = win_h; vw = win_h * 4 / 3; }
+    int left = 0, right = (int)(2 * margin);
+    if (sides) left = (int)(margin + 0.5f), right = left;
+    else if (wide) { vw = win_w; vh = win_h; }
+    int dx = (win_w - vw) / 2, dy = (win_h - vh) / 2;
+    if (card) {
+        int src[4] = {PX(x) + left, PY(y), PX(x + w) + right, PY(y + h)}, dst[4] = {dx, dy, dx + vw, dy + vh};
+        int cw = client_w > 0 ? client_w : win_w, ch = client_h > 0 ? client_h : win_h;
+        card->compose(src, dst, sides == 1 && dx > 0);
+        save_shots();
+        static int busy;                                    /* the game's thread: a short wait for the screen, none while it takes nothing (covered, asleep) */
+        if (!interp) busy = !card->ready(busy ? 0 : 8);
+        if (card->show(cw, ch, counter_label(cw, ch))) gpu_shown++;
+        return;
+    }
+    read_picture(PX(x), PY(y), PX(x + w) + (int)(2 * margin), PY(y + h));
+    pthread_mutex_lock(&front_mu);
+    int slot = front_shown == 0 ? 1 : 0;                    /* not the one on its way to the screen */
+    if (front_ready == slot) front_ready = -1;              /* an unshown older picture: replace it */
+    after(&front_free[slot]);
+    if (front_drawn[slot]) { glDeleteSync(front_drawn[slot]); front_drawn[slot] = 0; }
+    pthread_mutex_unlock(&front_mu);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy_fbo);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, front[slot], 0);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(1, 1, 1, 1);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBlitFramebuffer(PX(x) + left, PY(y), PX(x + w) + right, PY(y + h), dx, dy + vh, dx + vw, dy, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    if (sides == 1 && dx > 0) {                                  /* the column at each edge, drawn out to the side of the screen */
+        int a = PX(x) + left + 2, b = PX(x + w) + right - 3;
+        glBlitFramebuffer(a, PY(y), a + 1, PY(y + h), 0, dy + vh, dx, dy, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBlitFramebuffer(b, PY(y), b + 1, PY(y + h), dx + vw, dy + vh, win_w, dy, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    save_shots();
     GLsync drawn = glFenceSync(GL_FENCE, 0);
     glFlush();
     pthread_mutex_lock(&front_mu);
@@ -1356,6 +1557,7 @@ static void clear_rect(const int* r, const float* c, double depth) {
 
 /* A frame is finished: take over what the launcher changed.  The threads that draw and show pause meanwhile. */
 static void settings_apply(void) {
+    draw_due();
     pthread_mutex_lock(&set_mu);
     Settings s = new_set, was = now_set;
     set_waiting = 0;
@@ -1368,22 +1570,22 @@ static void settings_apply(void) {
         tex_epoch++;
     }
     int window = s.w != was.w || s.h != was.h || s.full != was.full;
-    int targets = window || s.scale != was.scale || s.wide != was.wide || s.aa != was.aa, rate = s.fps != was.fps || s.show != was.show;
+    int targets = window || s.scale != was.scale || s.wide != was.wide || s.aa != was.aa, rate = s.fps != was.fps || s.show != was.show || s.native != was.native;
     if (targets || rate) {
         drawer_pause(1);
         pthread_mutex_lock(&front_mu);
         front_ready = -1;
-        while (front_shown >= 0) {                              /* the presenter is showing one */
+        while (!card && front_shown >= 0) {                              /* the presenter is showing one */
             pthread_mutex_unlock(&front_mu);
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
             plat_sleep_us(300);
 #else
             usleep(300);
 #endif
             pthread_mutex_lock(&front_mu);
         }
-        glFinish();
-        for (int i = 0; i < 2; i++) {
+        if (!card) glFinish();
+        for (int i = 0; i < 2 && !card; i++) {
             if (front_drawn[i]) glDeleteSync(front_drawn[i]);
             if (front_free[i]) glDeleteSync(front_free[i]);
             front_drawn[i] = front_free[i] = 0;
@@ -1394,19 +1596,27 @@ static void settings_apply(void) {
     if (targets) {
         samples = s.aa;
         set_sizes(&s);
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
         if (window) plat_resize(s.w, s.h, s.full);
 #endif
         set_targets();
         GLuint two[2];                                          /* pictures the game copied earlier and may still use: to the new size */
-        glGenFramebuffers(2, two);
-        glDisable(GL_SCISSOR_TEST);
-        glColorMask(1, 1, 1, 1);
+        if (!card) {
+            glGenFramebuffers(2, two);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(1, 1, 1, 1);
+        }
         for (int i = 0; i < ntexs; i++) {
             Tex* t = &texs[i];
             if (!t->copy || !t->id || !t->pw) continue;
             int half = t->whole && t->w < copy_w, pw = t->whole ? (PX(copy_w) + (int)(2 * margin)) >> half : (int)(t->w * kx + 0.5f), ph = (int)(t->h * ky + 0.5f);
             GLuint id = new_texture(pw, ph, 0);
+            if (card) {
+                card->rescale(t->id, id, pw, ph);
+                drop_texture(t->id);
+                t->id = id, t->pw = pw, t->ph = ph;
+                continue;
+            }
             glBindFramebuffer(GL_READ_FRAMEBUFFER, two[0]);
             glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->id, 0);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, two[1]);
@@ -1421,25 +1631,31 @@ static void settings_apply(void) {
             glDeleteTextures(1, &t->id);
             t->id = id, t->pw = pw, t->ph = ph;
         }
-        glDeleteFramebuffers(2, two);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        if (!card) {
+            glDeleteFramebuffers(2, two);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        }
     }
     if (targets || rate) {
         Op o = {.kind = OP_CLEAR, .rect = {0, 0, fb_w, fb_h}, .depth = 1,
                 .rgba = {(bpr[0x4f] & 255) / 255.0f, (bpr[0x50] >> 8 & 255) / 255.0f, (bpr[0x50] & 255) / 255.0f, (bpr[0x4f] >> 8 & 255) / 255.0f}};
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        clear_rect(o.rect, o.rgba, o.depth);
+        if (card) card->clear(o.rect, o.rgba, 1);
+        else {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            clear_rect(o.rect, o.rgba, o.depth);
+        }
         rec_restart();
         if (RECORDS) rec_op(o);
-        glFinish();
+        if (!card) glFinish();
         drawer_pause(0);
     }
     dirty = 1;
-    printf("[host] settings changed: %dx%d%s%s, picture %dx%d, %d samples, up to %d pictures per second, textures %d\n", win_w, win_h, s.full ? " full screen" : "",
-           wide ? " wide" : "", (int)(512 * kx + 2 * margin), (int)(448 * ky), samples, shown_rate / show_every, s.look);
+    printf("[host] settings changed: %dx%d%s%s, picture %dx%d, %d samples, up to %d pictures per second%s, textures %d\n", win_w, win_h, s.full ? " full screen" : "",
+           wide ? " wide" : "", (int)(512 * kx + 2 * margin), (int)(448 * ky), samples, shown_rate / show_every, real_cap ? " (native)" : interp ? " (interpolated)" : "", s.look);
 }
 
 static void efb_copy(uint32_t v) {
+    if (v >> 14 & 1 && bpr[0xef] == 0x5ea1) return;          /* realdraw.c has drawn this step's pictures itself */
     vtx_epoch++;
     int x = bpr[0x49] & 1023, y = bpr[0x49] >> 10 & 1023, w = (bpr[0x4a] & 1023) + 1, h = (bpr[0x4a] >> 10 & 1023) + 1;
     flush();
@@ -1459,9 +1675,12 @@ static void efb_copy(uint32_t v) {
             if (last) printf("[host] frame %lu: %lu frames/s (%lu shown), %lu draw calls/s, renderer busy %lu%%\n", gpu_frames,
                              (gpu_frames - last_frames) / (unsigned long)(now - last), (gpu_shown - last_shown) / (unsigned long)(now - last), (gpu_draws - last_draws) / (unsigned long)(now - last),
                              (unsigned long)(ns_gpu / 10000000 / (unsigned long)(now - last)));
+            if (card && last) { char text[400]; card->report(text, sizeof text); puts(text); }
             if (card_geometry && last && getenv("MESHLOG")) printf("[mesh] vertices a frame: %lu by the card, %lu of them kept there, %lu unpacked, %lu KB checked; arena %u of 64 MB, %d meshes\n",
                 mesh_drawn / (gpu_frames - last_frames + 1), mesh_kept / (gpu_frames - last_frames + 1), mesh_new / (gpu_frames - last_frames + 1), mesh_hashed / 1024 / (gpu_frames - last_frames + 1), arena_used >> 16, nmeshes);
             mesh_drawn = mesh_kept = mesh_new = mesh_hashed = 0;
+            if (nspecial && special_ns) printf("[host] %d materials so far; new shaders took %.0f ms, the slowest %.0f ms\n", nspecial, special_ns / 1e6, special_most / 1e6);
+            special_ns = special_most = 0;
             ns_gpu = 0;
             last_shown = gpu_shown;
             last = now;
@@ -1480,7 +1699,7 @@ static void efb_copy(uint32_t v) {
             if (!t) { t = tex_slot(addr, 0, 0, 255, 0); t->copy = 1; }
             int pw = (x_right - x_left) >> half, ph = (PY(y + h) - PY(y)) >> half;
             if (t->w != tw || t->h != th || t->pw != pw || t->ph != ph) {
-                if (t->id) glDeleteTextures(1, &t->id);
+                if (t->id) drop_texture(t->id);
                 t->id = new_texture(pw, ph, 0);
                 t->pw = pw, t->ph = ph, t->whole = x == 0 && w >= copy_w;
                 t->w = tw;
@@ -1583,6 +1802,12 @@ static uint64_t now_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+void gpu_later(void) {                           /* gx.c: the game has been told that its frame is read */
+    if (!due) return;
+    uint64_t t0 = now_ns();
+    draw_due();
+    ns_gpu += now_ns() - t0;
 }
 size_t gpu_run(const uint8_t* p, size_t n) {
     size_t off = 0, got;

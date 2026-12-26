@@ -1,7 +1,7 @@
 /* X11 and OpenGL declarations for gpu.c, written out because WSL has the libraries but not the headers. */
 #include <stdint.h>
 #include <stddef.h>
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
 #include "plat.h"
 void (*glXGetProcAddress(const unsigned char*))(void);
 void glFlush(void);
@@ -52,6 +52,14 @@ typedef int GLint, GLsizei;
 typedef float GLfloat;
 typedef unsigned char GLboolean;
 typedef void* GLsync;
+#ifdef PLAT                                      /* core profile, all a Mac has beyond OpenGL 2.1: vertex arrays are objects, no glBegin */
+#define GL_CORE 1
+#define GLSL "#version 150\n"
+#define GLSL_BLEND "#version 150\n"
+#else
+#define GLSL "#version 130\n"
+#define GLSL_BLEND "#version 140\n"
+#endif
 enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x4000, GL_FRONT = 0x404, GL_BACK = 0x405,
     GL_FRONT_AND_BACK = 0x408, GL_CCW = 0x901, GL_CULL_FACE = 0xB44, GL_DEPTH_TEST = 0xB71, GL_BLEND = 0xBE2, GL_SCISSOR_TEST = 0xC11,
     GL_PACK_ALIGNMENT = 0xD05, GL_TEXTURE_2D = 0xDE1, GL_UNSIGNED_BYTE = 0x1401, GL_FLOAT = 0x1406, GL_RGB = 0x1907, GL_RGBA = 0x1908,
@@ -86,7 +94,8 @@ void glPixelStorei(GLenum, GLint), glReadPixels(GLint, GLint, GLsizei, GLsizei, 
     F(void, glUniform4i, (GLint, GLint, GLint, GLint, GLint)) F(void, glUniform4iv, (GLint, GLsizei, const GLint*)) \
     F(void, glUniform2f, (GLint, GLfloat, GLfloat)) \
     F(GLsync, glFenceSync, (GLenum, GLbitfield)) F(void, glDeleteSync, (GLsync)) \
-    F(void, glWaitSync, (GLsync, GLbitfield, unsigned long long)) \
+    F(void, glWaitSync, (GLsync, GLbitfield, unsigned long long)) F(GLenum, glClientWaitSync, (GLsync, GLbitfield, unsigned long long)) \
+    F(void*, glMapBufferRange, (GLenum, long, long, GLbitfield)) F(GLboolean, glUnmapBuffer, (GLenum)) \
     F(void, glUniform4fv, (GLint, GLsizei, const GLfloat*)) F(void, glGenBuffers, (GLsizei, GLuint*)) \
     F(void, glBindBuffer, (GLenum, GLuint)) F(void, glBufferData, (GLenum, long, const void*, GLenum)) \
     F(void, glEnableVertexAttribArray, (GLuint)) F(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*)) \

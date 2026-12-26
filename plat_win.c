@@ -34,6 +34,58 @@ void plat_sleep_us(int us) {
     else Sleep(1);
 }
 
+/* ---------------------------------------------------------------- sound */
+#include "sound_store.h"
+#define PIECE 320
+#define OUT_PIECES 5
+static HWAVEOUT out;
+static HANDLE out_done, out_ready;
+static int out_silent;
+
+static int out_open(void) {
+    WAVEFORMATEX f = {WAVE_FORMAT_PCM, 2, 32000, 128000, 4, 16, 0};
+    return waveOutOpen(&out, WAVE_MAPPER, &f, (DWORD_PTR)out_done, 0, CALLBACK_EVENT) == MMSYSERR_NOERROR;
+}
+static DWORD WINAPI sound_thread(void* unused) {
+    static short data[OUT_PIECES][PIECE][2];
+    static WAVEHDR head[OUT_PIECES];
+    (void)unused;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    out_done = CreateEventA(0, FALSE, FALSE, 0);
+    int ok = out_open();
+    SetEvent(out_ready);
+    if (!ok) { out = 0; return 0; }
+    for (int i = 0; i < OUT_PIECES; i++) head[i].dwFlags = WHDR_DONE;
+    for (;;) {
+        for (int i = 0; i < OUT_PIECES; i++) {
+            WAVEHDR* h = &head[i];
+            if (!(h->dwFlags & WHDR_DONE)) continue;
+            if (h->lpData) waveOutUnprepareHeader(out, h, sizeof *h);
+            store_take(data[i][0], PIECE, out_silent);
+            *h = (WAVEHDR){(LPSTR)data[i], sizeof data[i]};
+            if (waveOutPrepareHeader(out, h, sizeof *h) || waveOutWrite(out, h, sizeof *h)) {      /* the device went away: ask for the present one */
+                printf("[sound] the sound output is gone; looking for another\n");
+                waveOutReset(out);
+                for (int k = 0; k < OUT_PIECES; k++) if (head[k].lpData) waveOutUnprepareHeader(out, &head[k], sizeof *h), head[k] = (WAVEHDR){.dwFlags = WHDR_DONE};
+                waveOutClose(out);
+                while (!out_open()) Sleep(1000);
+                break;
+            }
+        }
+        WaitForSingleObject(out_done, 20);
+    }
+    return 0;
+}
+int plat_sound_open(int silent) {
+    out_silent = silent;
+    out_ready = CreateEventA(0, TRUE, FALSE, 0);
+    CloseHandle(CreateThread(0, 0, sound_thread, 0, 0, 0));
+    WaitForSingleObject(out_ready, 5000);
+    return out != 0;
+}
+void plat_sound(const short* lr, int n) { store_put(lr, n); }
+void plat_urgent(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); }
+
 /* ---------------------------------------------------------------- fibers */
 static void (*entry)(int);
 static void CALLBACK fiber_start(void* arg) { entry((int)(intptr_t)arg); }
@@ -111,8 +163,14 @@ static void make_menu(void) {
     s = sub(m, "&Frame rate"); pick(s, SET_RATE, 30, "30"); pick(s, SET_RATE, 60, "60   (the game's own)"); line(s);
     static const int rates[] = {75, 90, 100, 120, 144, 165, 240};
     int most = plat_refresh_rate();
-    for (int i = 0; i < 7; i++) if (rates[i] <= most) { snprintf(t, sizeof t, "%d", rates[i]); pick(s, SET_RATE, rates[i], t); }
-    pick(s, SET_RATE, 0, "Match the monitor");
+    for (int native = 0; native < 2; native++) {
+        HMENU r = sub(s, native ? "&Native cap, in fights (experimental)" : "&Interpolated cap");
+        for (int i = 0; i < 7; i++) {
+            snprintf(t, sizeof t, rates[i] > most ? "%d   (this monitor shows %d)" : "%d", rates[i], most);
+            pick(r, SET_RATE, rates[i] | (native ? RATE_NATIVE : 0), t);
+        }
+        pick(r, SET_RATE, native ? RATE_NATIVE : 0, "Match the monitor");
+    }
     s = sub(m, "&Textures"); pick(s, SET_LOOK, 0, "Original"); pick(s, SET_LOOK, 1, "Anime Colors"); pick(s, SET_LOOK, 2, "Anime Colors, sharp");
     m = sub(menu, "&Sound");
     pick(m, SET_VOLUME, 0, "Off"); line(m);
@@ -181,7 +239,7 @@ static void command(int id) {
         break;
     case M_ABOUT:
         MessageBoxA(window, "Everything in this menu changes at once.\n\nThese are chosen in the launcher and need a restart (Game > Restart the game):\n\n"
-                    "-  Version (Stock, Grand Adventure+, Saving Ace)\n-  Voices\n-  Opening movie\n-  Developer credits\n-  Save file", "What needs a restart", MB_OK);
+                    "-  Version (Stock, Grand Adventure+, Saving Ace)\n-  Renderer\n-  Voices\n-  Opening movie\n-  Developer credits\n-  Save file", "What needs a restart", MB_OK);
     }
 }
 
@@ -260,7 +318,8 @@ static DWORD WINAPI window_thread(void* unused) {
     return 0;
 }
 
-void plat_window(int w, int h, int full, const char* title) {
+static void set_gl(HINSTANCE us);
+void* plat_window(int w, int h, int full, const char* title, int gl) {
     WNDCLASSA c = {0};
     c.style = CS_OWNDC;
     c.lpfnWndProc = events;
@@ -272,8 +331,19 @@ void plat_window(int w, int h, int full, const char* title) {
     start.w = w, start.h = h, start.full = full, start.title = title, start.ready = CreateEventA(0, TRUE, FALSE, 0);
     CloseHandle(CreateThread(0, 0, window_thread, 0, 0, 0));
     WaitForSingleObject(start.ready, INFINITE);
-    HWND hidden = CreateWindowExA(0, c.lpszClassName, "ga_recomp drawing", WS_POPUP, 0, 0, 1, 1, 0, 0, c.hInstance, 0);
-    HWND second = CreateWindowExA(0, c.lpszClassName, "ga_recomp drawing 2", WS_POPUP, 0, 0, 1, 1, 0, 0, c.hInstance, 0);
+    if (gl) set_gl(c.hInstance);
+    for (int big = 0; big < 2; big++) {        /* taskbar, Alt+Tab and title bar: the straw hat jolly roger, from the program's folder */
+        HANDLE icon = LoadImageA(0, "GA_Game.ico", IMAGE_ICON, GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON),
+                                 GetSystemMetrics(big ? SM_CYICON : SM_CYSMICON), LR_LOADFROMFILE);
+        if (icon) SendMessageA(window, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)icon);
+    }
+    ShowWindow(window, SW_SHOW);
+    SetForegroundWindow(window);
+    return window;
+}
+static void set_gl(HINSTANCE us) {
+    HWND hidden = CreateWindowExA(0, "ga_recomp", "ga_recomp drawing", WS_POPUP, 0, 0, 1, 1, 0, 0, us, 0);
+    HWND second = CreateWindowExA(0, "ga_recomp", "ga_recomp drawing 2", WS_POPUP, 0, 0, 1, 1, 0, 0, us, 0);
     if (!hidden || !second) { puts("STOPPED: cannot open a window"); exit(1); }
     window_dc = GetDC(window);
     render_dc = GetDC(hidden);
@@ -286,13 +356,6 @@ void plat_window(int w, int h, int full, const char* title) {
     draw_context = wglCreateContext(draw_dc);
     if (!render_context || !present_context || !wglShareLists(render_context, present_context) || !draw_context || !wglShareLists(render_context, draw_context) ||
         !wglMakeCurrent(render_dc, render_context)) { puts("STOPPED: cannot set up OpenGL"); exit(1); }
-    for (int big = 0; big < 2; big++) {        /* taskbar, Alt+Tab and title bar: the straw hat jolly roger, from the program's folder */
-        HANDLE icon = LoadImageA(0, "GA_Game.ico", IMAGE_ICON, GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON),
-                                 GetSystemMetrics(big ? SM_CYICON : SM_CYSMICON), LR_LOADFROMFILE);
-        if (icon) SendMessageA(window, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)icon);
-    }
-    ShowWindow(window, SW_SHOW);
-    SetForegroundWindow(window);
 }
 
 void plat_screen(int* w, int* h) { *w = GetSystemMetrics(SM_CXSCREEN); *h = GetSystemMetrics(SM_CYSCREEN); }

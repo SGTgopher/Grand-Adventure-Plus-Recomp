@@ -105,6 +105,11 @@ the frame rate cap, starts the chosen game, plays its sound and forwards gamepad
 - Replacement pictures go to the graphics card for at most about 3 ms a frame (`PIC_BUDGET`); the game's own texture shows until then.
 - The opening movie plays. No lines/points, fog, indirect textures, mipmaps.
 
+## Sound output
+On Windows the game plays its sound itself (`AUDIO=2`, `plat_sound` in `plat_win.c`; `SILENT=1` for tests): a thread that goes before all others, 45 ms in store (more after a gap; `sound_store.h`, shared with the Mac) and 50 ms at
+Windows. The store is read up to 0.4 % faster or slower to follow the sound card's clock. The game thread, which makes the sound, runs above normal priority. The log says
+`[sound] ... ran out` when something was missed (not in silence). `speaker.py` and the pipe (`AUDIO=1`) are only for WSL now. Eight busy programs at once, 14 s: 29 gaps with the pipe, none with this.
+
 ## Crash logs
 The launcher keeps the last 400 lines the game printed and writes them to `crash_logs/` when the game ends with an exit code other than 0,
 or is closed while it is not responding (`crash_log` in `launcher.py`). `boot.c` prints what goes in: `trap` for the game's own checks,
@@ -145,7 +150,8 @@ instructions (`LOGOS_CUT` in `lift.py`); those are compiled both ways, the full 
 
 ## Frame rates above 60
 
-Launcher: Frame rate on the Graphics tab. 30 and 60 (the default) use the game's own pictures, higher ones add in-between pictures.
+Launcher: Frame rate on the Graphics tab. Original (30 or 60) shows the game's own pictures. Interpolated adds in-between pictures, this section. Native has the game draw more of them in fights,
+see "Native frame rates" below. Frame cap goes for both; it is held to the monitor's rate.
 Every choice is remembered as soon as it is made (`launcher.json`).
 
 The game always runs its logic 60 times a second. With a cap above 60 (native Windows build only) `interp.h` records each
@@ -171,8 +177,41 @@ comparing the pictures, with and without in-between ones.
 - The picture is one game frame (17 ms) later than at 60. Texture animations step at 60; text and menus that move blend.
 - `FPS` cap (0 = monitor), `plat_win.c` window, fibers and pipes. The WSLg window never showed more than about 50 a second.
 
+## Renderers
+`RENDERER=d3d11` (launcher: Renderer, its default) draws with Direct3D 11; otherwise, or where that cannot start, OpenGL. OpenGL is built into `gpu.c`; any other
+layer is a table of functions, `card.h`, that recorded frames are played into (`replay_card` in `interp.h`). `card_d3d11.c` is the first, its shaders are
+`card_shaders.h`, compiled at the start by Windows' own d3dcompiler_47.dll. A Vulkan layer would fill the same table.
+- `RENDERER=vulkan`: `card_vulkan.c`, Vulkan 1.3 (GeForce 900 and Radeon RX 400 or later, roughly). The driver brings vulkan-1.dll. The shaders are `card_vulkan.glsl`, made into
+  `card_spirv.h` beforehand by `devtests/renderer/mkspirv.py` (glslang), which also takes the mesh functions from `mesh.h` and cuts `card_vk.h` from the Khronos headers.
+- Every setting of the colour stages gets a pixel shader of its own, made in the background; until then one general shader draws the same (`CARD_SLOW=1`: only that one).
+- Textures never change once made: a changed one gets a new number, and the old one goes when no recorded frame uses it (`drop`).
+- The window is a flip-model swap chain. A picture is begun when Windows says it will take one (`ready`). Of a covered window, or with the monitor
+  asleep, Windows takes only 1 to 4 a second; then each game frame is drawn unseen, so that the game's copies of its picture are still made.
+- The log has a `[card]` line every 5 seconds: time between pictures, refreshes missed, the card's time for one picture.
+- Compared by drawing the same recorded frames with both in one process: `devtests/renderer/twin.py`.
+
+In-between pictures, both renderers: the moment a picture is for goes on by even steps of the screen (`picture_time`, Direct3D), and lies 2 ms further back
+(`CUSHION`), so that a game frame that comes a little late no longer makes everything stand still for a picture. `PACELOG=1` prints how even the steps are.
+
+## Native frame rates above 60 (experimental, `FPS=<pictures a second> NATIVE=1`)
+`realdraw.c`; off without NATIVE, and then the game does exactly the same as without it (memory and sound compared), for 5 % more processor time. It can be switched while playing (`real_cap`, set by `set_rate`).
+- The game's main loop (8007F1C0) is: show and wait (8025A544), draw (80258EE8, 8007F4BC), then one step (80258F6C and the calls after it) of a 60th of a second. The step leaves all joints and
+  cameras as matrices in memory; drawing only reads them and works out skins, shadows and what is in view.
+- In a fight the loop's own drawing is left out (`real_skips`). After each step (`real_step`, hooked on 80252030): `look` lists the numbers it changed; for every picture `go_to` puts them where they
+  are at that moment (joints and cameras are turned, not slid), the game draws, `go_back` puts them back. Any rate works, 75 as well as 100: the moments are taken from the clock.
+- Which places hold numbers is not guessed: every floating point load made while drawing marks its place (`rfl` in ppc.h, `is_float`); only places marked in the last few pictures are moved. Guessing by
+  value, and marks from the step, both ended in stops: indices and reused memory look like numbers.
+- The marks are one byte, the number of the picture that read the place. All of memory is swept in 128 pictures, or marks 256 pictures old would look new; and they are cleared when a fight begins.
+- While a picture is drawn no other thread of the game runs, only the sound's interrupts (`guest_poll`).  What the drawing wrote itself is left alone.
+- A place that moved more than 2.5 or turned more than 120 degrees in a step is not moved in between; a camera that jumps shows the step itself.
+- The renderer is told by BP register EF = 5EA1 that the loop's own copy to the screen does not count.  (The game sets that register itself at the start: any value but 0 was wrong.)
+- If there is no time for a picture it is left out, so that the game never runs late.
+Measured (i7-7700K, GTX 1080 Ti, 100 Hz): a picture takes 2.2 to 5 ms of the game's thread, `look` 0.3 ms; 75 and 100 held in fights of two minutes, also at 3440x1440 with 8x; 120 and 144 held
+as well when the test did not wait for the 100 Hz screen (141 to 144). On a screen slower than the cap the renderer waits for it, so the cap is held to the monitor's rate.
+`REAL_STILL=1`: every picture shows the step itself (test).  Not done: menus and cutscenes.  The picture is one step behind, like the in-between ones.
+
 ## Settings while playing, and the menu
-The launcher sends `S scale wide w h full aa fps show counter look volume` on the game's input (`settings_now` in `launcher.py`); `gpu_settings` takes it and
+The launcher sends `S scale wide w h full aa fps show counter look volume native` on the game's input (`settings_now` in `launcher.py`); `gpu_settings` takes it and
 `settings_apply` changes over at the end of a frame, while the drawing and showing threads pause. `RECOLOUR` and `TEXTURES` are always given, `LOOK` says
 whether they show. Version, voices, opening movie, credits and save file are read at the start only.
 The window has a thread of its own (`plat_win.c`), so an open menu or a dragged window does not stop the game. In full screen the menu lies in a second
@@ -197,3 +236,9 @@ threads unpack the pictures (about 500 MB of memory at first, handed to the grap
 `AA` (launcher: Edge smoothing, 4x by default) draws with several samples a pixel, so ropes and birds thinner than a pixel do
 not break into dashes. Flat pictures shown once (logos, menus) are never repeated at their border, whatever the texture asks
 for: the stock title logo asks for repeat, which drew its bottom row as a thin line above it.
+
+## Mac version
+One source for both: what differs stands behind `PLAT` (anything but Windows with `plat.h`) or `__APPLE__`; `mac/` holds what only a Mac needs. `plat_mac.m` is the window, menu bar, controllers and sound, `plat_posix.c`
+the fibers (x86-64 assembly), `plat_test.c` a stand-in for tests on Linux, `launcher/` the Mac's launcher. `macfolder.py` puts them together with the translated game code (`builds/game/out`), the installed files
+and a disc list for every choice of game, voices and opening. On the Mac `build.sh` compiles that with Apple's Command Line Tools. The renderer is OpenGL 4.1, with a shader of its own for each material (`special.h`),
+and the game does not wait for the drawing (`LATER`).

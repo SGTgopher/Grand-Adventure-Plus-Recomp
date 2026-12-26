@@ -7,8 +7,8 @@ FROZEN = getattr(sys, 'frozen', False)                       # running as GA+ Re
 HERE = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
 DISTRO = 'Ubuntu-24.04'
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-SOURCES = ['boot.c', 'hle.c', 'runtime.c', 'audio.c', 'gx.c', 'input.c', 'prof.c', 'exi.c']
-HEADERS = ['ppc.h', 'devices.h', 'runtime.h', 'input.h', 'player_gl.h', 'plat.h', 'interp.h', 'mesh.h', 'texpack.h', 'diffs.h', 'xxh64.h']
+SOURCES = ['boot.c', 'hle.c', 'runtime.c', 'audio.c', 'gx.c', 'input.c', 'prof.c', 'exi.c', 'realdraw.c']
+HEADERS = ['ppc.h', 'devices.h', 'runtime.h', 'input.h', 'player_gl.h', 'plat.h', 'interp.h', 'mesh.h', 'special.h', 'sound_store.h', 'card.h', 'card_shaders.h', 'card_spirv.h', 'card_vk.h', 'texpack.h', 'diffs.h', 'xxh64.h']
 
 
 def compiler():
@@ -42,7 +42,7 @@ FLAGS = '-O1 -foptimize-sibling-calls -ffp-contract=off -fno-strict-aliasing -U_
 # for gpu.c.  gcc on Windows keeps the stack on 16-byte borders but writes 32-byte registers there as if on 32: a crash now and then,
 # by where a thread's stack happens to begin.  The assembler makes those moves the kind that takes any address.
 FAST = ['-O3', '-march=native', '-ffast-math', '-Wa,-muse-unaligned-vector-move']
-LINK = ['-static', '-Wl,--stack,16777216', '-lopengl32', '-lgdi32', '-luser32', '-lwinmm', '-lpthread', '-lm']
+LINK = ['-static', '-Wl,--stack,16777216', '-lopengl32', '-ld3d11', '-ldxgi', '-ld3dcompiler_47', '-lgdi32', '-luser32', '-lwinmm', '-lpthread', '-lm']
 # names the host code needs the addresses of
 WANT = ('sin cos tan atan asin acos log sqrt floor atan2 pow strlen strcpy strcmp strcat strrchr memmove qsort atoi '
         'sprintf SelectThread InterruptHandlerTable OSDisableScheduler OSEnableScheduler __OSReschedule '
@@ -73,7 +73,7 @@ def stamp():
     """changes when the program itself changes, so that old builds are made again"""
     h = hashlib.md5()
     h.update(f'{FLAGS} {FAST} {WANT} {bool(compiler())}'.encode())
-    for name in ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', *SOURCES, *HEADERS, symbols_file()]:
+    for name in ['lift.py', 'hle.txt', 'gpu.c', 'plat_win.c', 'card_d3d11.c', 'card_vulkan.c', *SOURCES, *HEADERS, symbols_file()]:
         h.update(open(name if os.path.isabs(name) else os.path.join(HERE, name), 'rb').read())
     return h.hexdigest()
 
@@ -183,11 +183,11 @@ def native_compile(gcc, folder):
     os.makedirs(obj)
     flags = FLAGS.replace('-I.', '').split() + ['-I' + HERE, '-I' + os.path.dirname(out)]
     jobs = [(os.path.join(out, f), []) for f in sorted(os.listdir(out)) if f.endswith('.c')]
-    jobs += [(os.path.join(HERE, f), []) for f in [*SOURCES, 'plat_win.c']] + [(os.path.join(HERE, 'gpu.c'), FAST)]
+    jobs += [(os.path.join(HERE, f), []) for f in [*SOURCES, 'plat_win.c', 'card_d3d11.c', 'card_vulkan.c']] + [(os.path.join(HERE, 'gpu.c'), FAST)]
     # our own sources include "out/funcs.h": give them this build's copy
     src = os.path.join(obj, 'src')
     shutil.copytree(out, os.path.join(src, 'out'), ignore=shutil.ignore_patterns('*.c'))
-    for f in [*SOURCES, *HEADERS, 'plat_win.c', 'gpu.c']:
+    for f in [*SOURCES, *HEADERS, 'plat_win.c', 'card_d3d11.c', 'card_vulkan.c', 'gpu.c']:
         shutil.copy(os.path.join(HERE, f), src)
     shutil.copy(os.path.join(HERE, 'ppc.h'), os.path.dirname(obj))        # out/funcs.h includes "../ppc.h"
     jobs = [(os.path.join(src, os.path.basename(p)) if os.path.dirname(p) == HERE else p, e) for p, e in jobs]

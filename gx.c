@@ -7,6 +7,7 @@
 #define FIFO_MAX (256u << 20)
 extern int gpu_on;
 size_t gpu_run(const uint8_t* p, size_t n);
+void gpu_later(void);
 extern size_t gpu_need;                      /* bytes the next command still needs */
 static uint8_t* fifo;
 static size_t len, done;
@@ -31,7 +32,7 @@ static void* render(void* unused) {
     (void)unused;
     static uint8_t* acc;
     size_t have = 0, at = 0;
-#ifndef _WIN32
+#if !defined _WIN32 && !defined PLAT
     sigset_t block;                          /* timers belong to the game thread */
     sigemptyset(&block);
     sigaddset(&block, SIGALRM);
@@ -39,6 +40,10 @@ static void* render(void* unused) {
 #endif
     acc = malloc(FIFO_MAX);
     if (!acc) exit(2);
+#if defined _WIN32 || defined PLAT
+    void plat_urgent(void);                  /* the game waits for this thread after every frame, and its sound with it */
+    plat_urgent();
+#endif
     gpu_init();
     pthread_mutex_lock(&mu);
     ready = 1;
@@ -67,6 +72,9 @@ static void* render(void* unused) {
         pthread_mutex_lock(&mu);
         tail++;
         pthread_cond_broadcast(&moved);
+        pthread_mutex_unlock(&mu);
+        gpu_later();                         /* the game goes on; now the frame it finished is drawn */
+        pthread_mutex_lock(&mu);
     }
     return 0;
 }

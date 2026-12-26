@@ -38,9 +38,10 @@ typedef struct {
     uint32_t* num; int nnum, capnum;             /* their triangles */
     uint32_t* xf; int nxf, capxf;                /* copies of XF memory */
     unsigned number;                             /* of the recording */
+    uint64_t arrived;                            /* when it belongs on the clock */
 } List;
-#define NLIST 5                                  /* newest, the one before, being recorded, and two being drawn from */
-static List lists[NLIST], *rec = &lists[0], *last = &lists[1], *prev = &lists[2], *held_last, *held_prev;
+#define NLIST 6                                  /* newest, the two before, being recorded, and two being drawn from */
+static List lists[NLIST], *rec = &lists[0], *last = &lists[1], *prev = &lists[2], *older = &lists[3], *held_last, *held_prev;
 static pthread_mutex_t list_mu = PTHREAD_MUTEX_INITIALIZER;
 static int frames_done, frames_from = 2;          /* the drawing thread starts at this one: it needs two */
 static int drawer_stop, drawing, drawer_runs;      /* under list_mu */
@@ -67,6 +68,22 @@ static void rec_batch(const Out* v, int n, const State* s) {
     GROW(rec, op, nop, capop, 1);
     rec->op[rec->nop++] = (Op){.kind = OP_DRAW, .state = rec->nst - 1, .first = rec->nv, .count = n};
     rec->nv += n;
+}
+
+/* the same without copying: draw() writes into the list itself */
+static void* plain_room(int vertices, uint32_t** numbers_, int more, int* first) {
+    GROW(rec, v, nv, capv, vertices);
+    GROW(rec, num, nnum, capnum, more);
+    *numbers_ = rec->num + rec->nnum;
+    *first = rec->nv;
+    return rec->v + rec->nv;
+}
+static void plain_took(int vertices, int numbers_) { rec->nv += vertices, rec->nnum += numbers_; }
+static void plain_batch(int n, const State* s) {
+    GROW(rec, st, nst, capst, 1);
+    if (!rec->nst || memcmp(&rec->st[rec->nst - 1], s, sizeof *s)) rec->st[rec->nst++] = *s;
+    GROW(rec, op, nop, capop, 1);
+    rec->op[rec->nop++] = (Op){.kind = OP_DRAW, .state = rec->nst - 1, .first = rec->nnum - n, .count = n};
 }
 
 /* how often this draw has come up this frame */
@@ -135,12 +152,32 @@ static void pair_up(List* now, const List* before) {
     }
 }
 
+/* textures the game has done with, but perhaps not the frame that is still to be drawn */
+static GLuint dropped[NTEX + 1024];
+static int ndropped, due;                         /* due: `last` is written down and waits for gpu_later */
+static void drop_texture(GLuint id) {
+    if (!id) return;
+    if (card) card->drop(id, rec->number);
+    else if (!later || interp || ndropped == sizeof dropped / sizeof *dropped) glDeleteTextures(1, &id);
+    else dropped[ndropped++] = id;
+}
+static void replay(List* l, List* before, float a);
+static void draw_due(void) {
+    if (!due) return;
+    due = 0;
+    replay(last, prev, 1);
+    if (!rec->nop && !rec->nnum) {                     /* the next frame has not begun: nobody uses these */
+        glDeleteTextures(ndropped, dropped);
+        ndropped = 0;
+    }
+}
+
 /* the game has finished a frame: it becomes the newest one, and recording starts over in the oldest list */
 static uint64_t arrived;                          /* when the newest frame belongs on the clock, smoothed */
-static void replay(List* l, List* before, float a);
 static void rec_present(int x, int y, int w, int h) {
     rec->show[0] = x, rec->show[1] = y, rec->show[2] = hidden || gpu_frames % show_every ? 0 : w, rec->show[3] = h, rec->sides = only43;
-    pair_up(rec, last);
+    draw_due();
+    if (interp || card_geometry) pair_up(rec, last);
     if (card_blends) {
         static unsigned serial;
         GROW(rec, from, nv * 0, capfrom, rec->nv);
@@ -151,17 +188,21 @@ static void rec_present(int x, int y, int w, int h) {
         }
         rec->serial = ++serial;
     }
-    if (rec->uploaded) glDeleteSync(rec->uploaded);
-    rec->uploaded = glFenceSync(GL_FENCE, 0);     /* the drawing thread waits for the textures decoded for this frame */
-    glFlush();
+    if (!card) {
+        if (rec->uploaded) glDeleteSync(rec->uploaded);
+        rec->uploaded = glFenceSync(GL_FENCE, 0);     /* the drawing thread waits for the textures decoded for this frame */
+        glFlush();
+    }
     uint64_t now = now_ns(), period = 1000000000u / 60, want = arrived + period;
     int64_t late = (int64_t)(now - want);
     pthread_mutex_lock(&list_mu);
+    older = prev;
     prev = last;
     last = rec;
     arrived = late > (int64_t)period || late < -(int64_t)period ? now : want + late / 8;
+    last->arrived = arrived;
     for (int i = 0; i < NLIST; i++)
-        if (&lists[i] != last && &lists[i] != prev && &lists[i] != held_last && &lists[i] != held_prev) rec = &lists[i];
+        if (&lists[i] != last && &lists[i] != prev && &lists[i] != older && &lists[i] != held_last && &lists[i] != held_prev) rec = &lists[i];
     frames_done++;
     pthread_mutex_unlock(&list_mu);
     static unsigned number;
@@ -169,10 +210,12 @@ static void rec_present(int x, int y, int w, int h) {
     rec->number = ++number;
     vtx_epoch++;
     memset(seen, 0, sizeof seen);
-    if (!interp) replay(last, prev, 1);           /* no pictures in between: this thread draws the frame itself */
+    if (!interp && later) due = 1;                /* no pictures in between: this thread draws the frame itself */
+    else if (!interp) replay(last, prev, 1);
     if (card_geometry && (arena_used > ARENA_TEXELS / 4 * 3 || numbers_used > ARENA_NUMBERS / 4 * 3 || nmeshes > NMESH / 2)) {        /* start the kept meshes over */
+        draw_due();
         drawer_pause(1);
-        glFinish();
+        if (card) card->finish(); else glFinish();
         arena_used = numbers_used = nmeshes = 0;
         arena_gen++;
         memset(meshes, 0, NMESH * sizeof *meshes);
@@ -238,22 +281,50 @@ static Out* blended(const List* l, const List* p_, float a) {
     return blend;
 }
 
+/* the same through another graphics layer (card.h) */
+static CardList for_card(const List* l) {
+    return (CardList){(int)(l - lists), l->serial, l->number, l->v, l->nv, l->from, l->dyn, l->num, l->xf, l->ndyn, l->nnum, l->nxf};
+}
+static void replay_card(const List* l, const List* before, float a) {
+    CardList now = for_card(l), old = for_card(before);
+    int applied = -1, mesh = 0;
+    card->begin(&now, &old, a);
+    for (int i = 0; i < l->nop; i++) {
+        const Op* o = &l->op[i];
+        if (o->kind == OP_DRAW || o->kind == OP_MESH) {
+            int m = o->kind == OP_MESH;
+            if (o->state != applied || m != mesh) card->state(&l->st[applied = o->state], mesh = m);
+            if (m) { const MeshDraw* d = &l->mesh[o->first]; card->mesh(d->at, d->was, d->kind, d->view, d->first, d->count); }
+            else card->draw(o->first, o->count);
+        } else {
+            if (o->kind == OP_COPY) card->copy(o->tex, o->swizzle, o->rect, o->pw, o->ph);
+            else card->clear(o->rect, o->rgba, (float)o->depth);
+            applied = -1;
+        }
+    }
+    if (l->show[2]) present(l->show[0], l->show[1], l->show[2], l->show[3], l->sides);
+}
+
 /* frame l with its vertices `a` of the way (0..1) from the frame before */
 static void replay(List* l, List* before, float a) {
+    if (card) { replay_card(l, before, a); return; }
     Out* blend = 0;
+    const int whole = PLAIN;
     if (card_blends) card_blend(l, before, a);
+    else if (whole) upload_frame(l->v, l->nv, l->num, l->nnum);
     else blend = blended(l, before, a);
     if (l->uploaded) glWaitSync(l->uploaded, 0, ~0ull);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     int applied = -1, mesh = 0;                   /* the state that is set, and for which kind */
-    #define KIND(m) if (mesh != (m)) { if (!mesh != !(m)) applied = -1; mesh = m; glBindVertexArray(mesh ? mesh_vao[mesh - 1] : 0); }
+    #define KIND(m) if (mesh != (m)) { if (!mesh != !(m)) applied = -1; mesh = m; glBindVertexArray(mesh ? mesh_vao[mesh - 1] : plain_vao); }
     for (int i = 0; i < l->nop; i++) {
         const Op* o = &l->op[i];
         if (o->kind == OP_DRAW) {
             KIND(0)
             if (o->state != applied) apply_state(&l->st[applied = o->state], 0);
-            if (!card_blends) upload(blend + o->first, o->count);
-            glDrawArrays(GL_TRIANGLES, card_blends ? o->first : 0, o->count);
+            if (!card_blends && !whole) upload(blend + o->first, o->count);
+            if (whole) glDrawElements(GL_TRIANGLES, o->count, 0x1405 /* GL_UNSIGNED_INT */, (const void*)((size_t)o->first * 4));
+            else glDrawArrays(GL_TRIANGLES, card_blends ? o->first : 0, o->count);
         } else if (o->kind == OP_MESH) {
             KIND(1 + l->mesh[o->first].at[3])
             const State* s = &l->st[o->state];
@@ -272,11 +343,47 @@ static void replay(List* l, List* before, float a) {
     if (l->show[2]) present(l->show[0], l->show[1], l->show[2], l->show[3], l->sides);
 }
 
-#ifdef _WIN32                                     /* interp is only ever set there */
+#if defined _WIN32 || defined PLAT                                     /* interp is only ever set there */
+/* The screen shows pictures at even steps, but this thread wakes a little early or late.  Moving things by the uneven times would make them
+   tremble: so the time a picture is for goes on by one step of the screen, and only slowly follows the clock. */
+static uint64_t picture_time(uint64_t now) {
+    static uint64_t was;
+    static int rate;
+    if (!rate) rate = plat_refresh_rate();
+    uint64_t step = 1000000000u / rate, want = was + step;
+    if (shown_rate < rate) return now;            /* a cap of its own: not in step with the screen */
+    int64_t off = (int64_t)(now - want), steps = off > 0 ? (off + (int64_t)step / 2) / (int64_t)step : 0;
+    if (steps > 4 || off < -(int64_t)step) return was = now;
+    want += steps * step;                         /* refreshes that were missed */
+    return was = want + (int64_t)(now - want) / 16;
+}
+/* PACELOG=1: how evenly things move.  `at` is the moment of the game a picture shows, in frames: from picture to picture it should go on
+   exactly as far as the clock did */
+static void pace_log(uint64_t now, double at) {
+    static int on = -1, n, still;
+    static uint64_t was;
+    static double was_at, square, most;
+    if (on < 0) on = getenv("PACELOG") != 0;
+    if (!on) return;
+    if (was) {
+        double ms = (int64_t)(now - was) / 1e6, moved = (at - was_at) * 1000 / 60, off = fabs(moved - ms);
+        square += off * off, n++;
+        if (off > most) most = off;
+        if (moved < ms / 2) still++;
+    }
+    was = now, was_at = at;
+    if (n == 500) {
+        printf("[pace] frame %lu: of 500 pictures %d hardly moved; steps are off by %.3f ms, at most %.1f\n", gpu_frames, still, sqrt(square / n), most);
+        n = still = 0, square = most = 0;
+    }
+}
+/* The game finishes its frames a little early or late.  Pictures are made for this long ago, so that the next frame is there in time and
+   nothing stands still while waiting for it. */
+#define CUSHION 2000000L                         /* ns */
 /* the drawing thread: a new picture whenever the screen is ready for one */
 static void* drawer(void* unused) {
     (void)unused;
-    plat_drawing_current();
+    if (!card) plat_drawing_current();
     uint64_t due = 0;
     int sent_frame = -1, complete = 0;
     for (;;) {
@@ -290,15 +397,29 @@ static void* drawer(void* unused) {
             plat_sleep_us(500);
             continue;
         }
-        float a = (float)((int64_t)(now - arrived) / (1e9 / 60));
+        if (card && last->show[2]) {              /* begun only when the screen will take it, so that it shows the moment it is for */
+            pthread_mutex_unlock(&list_mu);
+            /* Windows hardly takes any from a window that is covered.  The game's copies of its picture must be made all the same: then
+               the newest frame is drawn once, unseen */
+            int seen = card->ready(20);
+            now = seen ? picture_time(now_ns()) : 0;
+            pthread_mutex_lock(&list_mu);
+            if (drawer_stop || !interp || (!seen && sent_frame == frames_done)) { pthread_mutex_unlock(&list_mu); continue; }
+        }
+        List *l = last, *before = prev;
+        int frame = frames_done;
+        double a = now ? ((int64_t)(now - l->arrived) - CUSHION) / (1e9 / 60) : 1;
+        if (a < 0 && frames_done > frames_from && l->show[2]) l = prev, before = older, frame--, a = ((int64_t)(now - l->arrived) - CUSHION) / (1e9 / 60);      /* not its turn yet */
         a = a < 0 ? 0 : a > 1 ? 1 : a;
         if (!last->show[2]) a = 1;                /* unseen (startup): once each.  Again and again, with no screen to wait for, piled up
                                                      tens of thousands of them at the card, and the first real picture came seconds late */
-        sent_frame = frames_done, complete = a >= 1;
-        held_last = last, held_prev = prev;
+        if (frame < sent_frame) l = last, before = prev, frame = frames_done, a = 0;                 /* never back */
+        if (now) pace_log(now, frame + a);
+        sent_frame = frame, complete = a >= 1;
+        held_last = l, held_prev = before;
         drawing = 1;
         pthread_mutex_unlock(&list_mu);
-        make_fbos();
+        if (!card) make_fbos();
         due = due + step_ns < now ? now + step_ns : due + step_ns;
         replay(held_last, held_prev, a);
         pthread_mutex_lock(&list_mu);
@@ -316,7 +437,7 @@ void start_drawer(void) {
 
 /* settings_apply: the drawing thread stops between two pictures and goes on with frames recorded from now on */
 static void drawer_pause(int on) {
-#ifdef _WIN32
+#if defined _WIN32 || defined PLAT
     pthread_mutex_lock(&list_mu);
     drawer_stop = on;
     while (on && drawing) { pthread_mutex_unlock(&list_mu); plat_sleep_us(300); pthread_mutex_lock(&list_mu); }
@@ -327,6 +448,7 @@ static void drawer_pause(int on) {
 static void rec_restart(void) {
     rec->nv = rec->nop = rec->nst = rec->nsub = rec->nmesh = rec->ndyn = rec->nnum = rec->nxf = 0;
     last->nmesh = 0;                              /* nobody's partners */
+    prev->nmesh = 0;
     memset(seen, 0, sizeof seen);
     memset(last->map, 0, sizeof last->map);
     frames_from = frames_done + 2;

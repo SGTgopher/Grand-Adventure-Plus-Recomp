@@ -2,7 +2,8 @@
  * Layouts follow the public MusyX decompilation (github.com/AxioDL/musyx: dspvoice.h, hw_dspctrl.c).
  * Each 5 ms the game hands over a command list; every playing voice is decoded from audio memory, mixed into
  * one stereo buffer and written where the list's OUTPUT command says.  No reverb/chorus, ITD or filter yet.
- * AUDIO=1: the played samples (32 kHz, 16-bit stereo) go to file 3 (run.sh: stderr) for the launcher.  WAV=file: also to a file. */
+ * AUDIO=2 (Windows): played by the program itself (plat_sound).  AUDIO=1: the played samples (32 kHz, 16-bit stereo) go to file 3 (run.sh: stderr) for the
+ * launcher.  WAV=file: also to a file. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,9 @@
 #include <fcntl.h>
 
 #include "ppc.h"
+#if defined _WIN32 || defined PLAT
+#include "plat.h"
+#endif
 
 #define FRAME 160                        /* samples in 5 ms at 32 kHz */
 extern uint8_t aram[16 << 20];
@@ -151,12 +155,20 @@ void dsp_run(uint32_t p) {
 
 /* One 5 ms block leaving the console's audio interface (guest address of 640 bytes). */
 void audio_play(uint32_t addr) {
-    static int fd = -1, started;
+    static int fd = -1, started, own;
     static FILE* wav;
     if (!started++) {
         if (getenv("AUDIO")) {
-#ifdef _WIN32
-            fd = 2;                                  /* the launcher reads the sound from here */
+#if defined _WIN32 || defined PLAT
+#ifndef PLAT
+            if (atoi(getenv("AUDIO")) == 1) fd = 2;  /* tests: whoever started this reads the sound from here */
+            else
+#endif
+            {
+                plat_urgent();
+                own = plat_sound_open(getenv("SILENT") != 0);
+                if (!own) printf("[sound] there is no sound output to play on\n");
+            }
 #else
             fd = 3;                                  /* run.sh puts the sound pipe there */
             fcntl(fd, F_SETFL, O_NONBLOCK);          /* never stall the game on the speaker */
@@ -174,5 +186,8 @@ void audio_play(uint32_t addr) {
     if (hidden) return;
     if (wav) fwrite(out, sizeof out, 1, wav);
     if (volume < 100) for (int i = 0; i < 2 * FRAME; i++) out[i] = out[i] * volume / 100;
+#if defined _WIN32 || defined PLAT
+    if (own) plat_sound(out, FRAME);
+#endif
     if (fd >= 0 && write(fd, out, sizeof out) < 0) { }
 }

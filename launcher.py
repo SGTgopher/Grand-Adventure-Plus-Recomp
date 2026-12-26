@@ -15,7 +15,7 @@ from speaker import Speaker
 
 HERE = gamesetup.HERE
 SETTINGS = os.path.join(HERE, 'launcher.json')
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 CRASHES = os.path.join(HERE, 'crash_logs')                   # one text file for each crash or freeze, the newest ten
 ICON = os.path.join(HERE, 'GA_Recomp.ico')
 NOWIN = 0x08000000
@@ -24,12 +24,14 @@ SCREENS = ['Full screen, widescreen', 'Full screen, 4:3', 'Window, 4:3', 'Window
 # window sizes for each shape, small to large; full screen has no use for them and keeps showing the 4:3 ones
 WINDOWS = {'4:3': ['640 x 480', '1280 x 960', '1920 x 1440'], '16:9': ['1280 x 720', '1920 x 1080', '2560 x 1440'],
            '21:9': ['1720 x 720', '2560 x 1080', '3440 x 1440']}
+RENDERERS = {'Direct3D 11': 'd3d11', 'Vulkan': 'vulkan', 'OpenGL': 'gl'}       # RENDERER, see gpu.c; the first is the default; read when the game starts
 COUNTERS = {'Off': 0, 'Top left': 1, 'Top right': 2, 'Bottom left': 3, 'Bottom right': 4}
 SMOOTH = {'4x': 4, 'Off': 0, '2x': 2, '8x': 8}                # samples a pixel (multisampling)
-# pictures per second when "Set frame cap" is ticked; the game itself always runs at 60.  Up to 60 its own pictures are
-# shown (30: every second one); above that the renderer draws in-between ones (interp.h)
-OWN_CAPS = {'30': 30, '60': 60}
-CAPS = {**OWN_CAPS, 'Match the monitor': 0, **{str(n): n for n in (75, 90, 100, 120, 144, 165, 240)}}
+# The game itself always runs at 60 steps a second.  Original: its own pictures (30: every second one).  Above that, two ways:
+# Interpolated: the renderer makes pictures in between (interp.h).  Native: in fights the game draws each one itself (realdraw.c)
+RATES = {'Original': 'Original', 'Interpolated': 'Interpolated', 'Native': 'Native (experimental)'}
+OWN_CAPS = {'60': 60, '30': 30}
+CAPS = {'Match the monitor': 0, **{str(n): n for n in (75, 90, 100, 120, 144, 165, 240)}}
 # recoloured textures, made from the player's own game: file of differences in textures/ (diffs.h)
 TEXTURES = {'Stock': '', 'Anime Colors (by Remote_Performer2021)': 'anime_colors.bin'}
 SHARP = 'Anime Colors, sharp (by Remote_Performer2021)'     # the same, with the pictures of his mod where it has them (sharp.py)
@@ -45,16 +47,21 @@ def window_sizes(screen):
     return WINDOWS[screen.split(', ')[1]] if screen.startswith('Window') else WINDOWS['4:3']
 
 
-def crash_log(code, about, lines):
-    """keep what the game said last; returns the file's name"""
-    os.makedirs(CRASHES, exist_ok=True)
+def crash_log(code, about, lines, folder=''):
+    """keep what the game said last, in the folder chosen for it or beside the program; returns the file"""
+    folder = folder or CRASHES
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:                                          # a drive that is not there now
+        folder = CRASHES
+        os.makedirs(folder, exist_ok=True)
     name = time.strftime('crash_%Y-%m-%d_%H-%M-%S.txt')
-    with open(os.path.join(CRASHES, name), 'w', encoding='utf-8') as f:
+    with open(os.path.join(folder, name), 'w', encoding='utf-8') as f:
         f.write(f'GA+ Recomp {VERSION}, {time.strftime("%Y-%m-%d %H:%M:%S")}\nexit code {code} ({code & 0xffffffff:#x})\n')
         f.write(''.join(f'{k}: {v}\n' for k, v in about.items()) + '\nThe last things the game said:\n' + '\n'.join(lines) + '\n')
-    for old in sorted(glob.glob(os.path.join(glob.escape(CRASHES), 'crash_????-??-??_??-??-??.txt')))[:-10]:
+    for old in sorted(glob.glob(os.path.join(glob.escape(folder), 'crash_????-??-??_??-??-??.txt')))[:-10]:
         os.remove(old)
-    return name
+    return os.path.join(folder, name)
 
 
 class XState(ctypes.Structure):
@@ -83,6 +90,19 @@ def xinput_state(s):
     stick = lambda v: 0 if abs(v) < 6000 else max(-100, min(100, v * 100 // 32000))
     b |= (0x40 if s.lt > 180 else 0) | (0x20 if s.rt > 180 else 0)
     return b, stick(s.lx), stick(s.ly), stick(s.rx), stick(s.ry), s.lt * 200 // 255, s.rt * 200 // 255
+
+
+def monitor_rate():
+    """pictures a second of the main monitor, as the game asks for it (plat_win.c)"""
+    try:
+        gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
+        user.GetDC.restype = ctypes.c_void_p
+        dc = ctypes.c_void_p(user.GetDC(None))
+        rate = gdi.GetDeviceCaps(dc, 116)                    # VREFRESH
+        user.ReleaseDC(None, dc)
+    except (AttributeError, OSError):
+        rate = 0
+    return rate if rate > 1 else 60
 
 
 def write_png(name, width, height, pixels):
@@ -132,19 +152,24 @@ class App:
             page.columnconfigure(0, minsize=132)
             page.columnconfigure(1, weight=1)
         self.vars = {}
-        for key, choices, default in (('screen', SCREENS, 1), ('res', RESOLUTIONS, 0), ('win', sum(WINDOWS.values(), []), 1), ('fps', CAPS, 2), ('aa', SMOOTH, 0),
-                                      ('counter', COUNTERS, 0), ('textures', TEXTURES, 0), ('sound', VOLUMES, 4)):
+        for key, choices, default in (('screen', SCREENS, 1), ('res', RESOLUTIONS, 0), ('win', sum(WINDOWS.values(), []), 1), ('rate', RATES, 0), ('own', OWN_CAPS, 0), ('fps', CAPS, 0), ('aa', SMOOTH, 0),
+                                      ('renderer', RENDERERS, 0), ('counter', COUNTERS, 0), ('textures', TEXTURES, 0), ('sound', VOLUMES, 4)):
             names = [n for n in choices if n != SHARP or sharp.have()]
             self.vars[key] = tk.StringVar(value=saved.get(key) if saved.get(key) in names else names[default])
         if saved.get('sound') == 'On':
             self.vars['sound'].set('100 %')
-        self.vars['generate'] = tk.BooleanVar(value=saved.get('generate') is True)      # a cap of your own; without one the game's 60 are shown
+        if 'own' not in saved and saved.get('generate') is True:           # settings of 0.2.0 and before: one list for all caps
+            self.vars['rate'].set('Interpolated' if saved.get('fps') in CAPS else 'Original')
+            self.vars['own'].set('30' if saved.get('fps') == '30' else '60')
         # stock shows them, the patcher takes them out: until you choose, as the build you had
         self.vars['logos'] = tk.BooleanVar(value=saved.get('logos', saved.get('build', 'stock') == 'stock') is True)
         self.rows = {}
         for n, (key, text, note) in enumerate((
                 ('full', 'Display', ''), ('shape', 'Shape', ''), ('win', 'Window size', ''), ('res', 'Resolution', ''), ('aa', 'Edge smoothing', ''),
-                ('fps', 'Frame rate', 'Above 60, in-between pictures are added: smoother, with slightly more delay.'),
+                ('rate', 'Frame rate', 'Interpolated: extra pictures are made between the game\'s own 60, everywhere.\n'
+                 'Native: in fights the game draws every picture itself; menus and cutscenes stay at 60.'),
+                ('fps', 'Frame cap', f'This monitor shows {monitor_rate()} a second; higher caps are held to that.'),
+                ('renderer', 'Renderer', 'All three look the same. OpenGL is the most work for the graphics card; it is the fallback for the others.'),
                 ('counter', 'Frame counter', ''), ('sound', 'Sound', ''))):
             self.rows[key] = look.row(g, n, text, note, pick=lambda v, k=key: self.choose(k, v), explain=self.say)
         self.xinput = load_xinput()
@@ -168,9 +193,13 @@ class App:
         self.rows['win'].show([(n, n, why) for n in window_sizes(v['screen'])], v['win'] if full == 'Window' else None)
         self.rows['res'].show([(n, n.split(' ')[0], '') for n in RESOLUTIONS], v['res'])
         self.rows['aa'].show(plain(sorted(SMOOTH, key=SMOOTH.get)), v['aa'])
-        cap = v['fps'] if v['generate'] else '60'
-        near = ['30', '60', '100', '120', '144', 'Match the monitor']
-        self.rows['fps'].show([(n, 'Monitor' if n == 'Match the monitor' else n, '') for n in near + [cap] * (cap not in near)] + [('more', 'More...', '')], cap)
+        self.rows['rate'].show([(k, text, '') for k, text in RATES.items()], v['rate'])
+        cap, near = v['fps'], ['75', '100', '120', '144', 'Match the monitor']
+        if v['rate'] == 'Original':
+            self.rows['fps'].show(plain(('30', '60')), v['own'])
+        else:
+            self.rows['fps'].show([(n, 'Monitor' if n == 'Match the monitor' else n, '') for n in near + [cap] * (cap not in near)] + [('more', 'More...', '')], cap)
+        self.rows['renderer'].show(plain(RENDERERS), v['renderer'])
         self.rows['counter'].show(plain(COUNTERS), v['counter'])
         self.rows['sound'].show(plain(VOLUMES), v['sound'])
         self.games.rows_play['credits'].show([(True, 'Show', ''), (False, 'Skip', '')], v['logos'], self.games.fixed())
@@ -194,22 +223,22 @@ class App:
                 self.saved['shape'] = value
             self.show_sizes()
         elif key == 'fps':
-            self.vars['fps'].set(value)
-            self.vars['generate'].set(value != '60')
+            self.vars['own' if value in OWN_CAPS else 'fps'].set(value)
         else:
             self.vars['logos' if key == 'credits' else key].set(value)
         self.show_choices()
         self.save()
-        self.games.later('Developer credits') if key == 'credits' else self.tell_game()
+        self.games.later({'credits': 'Developer credits', 'renderer': 'Renderer'}[key]) if key in ('credits', 'renderer') else self.tell_game()
 
     def settings_now(self):
         """what the Graphics page and Textures come to, as numbers for the game (gpu.c, Settings)"""
         s = {k: v.get() for k, v in self.vars.items()}
-        cap, full = CAPS[s['fps']] if s['generate'] else 60, s['screen'].startswith('Full screen')
+        cap, full = 60 if s['rate'] == 'Original' else CAPS[s['fps']], s['screen'].startswith('Full screen')
         w, h = (0, 0) if full else map(int, s['win'].split(' x '))                      # 0: the screen's own size
         look = 0 if s['textures'] == 'Stock' else 2 if s['textures'] == SHARP and sharp.have() else 1
         return {'scale': RESOLUTIONS[s['res']], 'wide': int(not s['screen'].endswith('4:3')), 'w': w, 'h': h, 'full': int(full), 'aa': SMOOTH[s['aa']],
-                'fps': 60 if cap == 30 else cap, 'show': 30 if cap == 30 else 60, 'counter': COUNTERS[s['counter']], 'look': look, 'volume': VOLUMES[s['sound']]}
+                'fps': cap, 'show': 30 if s['rate'] == 'Original' and s['own'] == '30' else 60, 'counter': COUNTERS[s['counter']], 'look': look, 'volume': VOLUMES[s['sound']],
+                'native': int(s['rate'] == 'Native')}
 
     def tell_game(self):
         """a setting changed: the running game takes it over"""
@@ -220,17 +249,17 @@ class App:
 
     def told_by_game(self, values):
         """the game's own menu changed a setting: show and remember it"""
-        s = dict(zip(('scale', 'wide', 'w', 'h', 'full', 'aa', 'fps', 'show', 'counter', 'look', 'volume'), values))
+        s = dict(zip(('scale', 'wide', 'w', 'h', 'full', 'aa', 'fps', 'show', 'counter', 'look', 'volume', 'native'), values))
         key = lambda table, value: next((k for k, v in table.items() if v == value), None)
         size = f'{s["w"]} x {s["h"]}'
         shape = next((k for k, sizes in WINDOWS.items() if size in sizes), '4:3')
         new = {'screen': f'Full screen, {"widescreen" if s["wide"] else "4:3"}' if s['full'] else f'Window, {shape}', 'win': None if s['full'] else size,
                'res': key(RESOLUTIONS, s['scale']), 'aa': key(SMOOTH, s['aa']), 'counter': key(COUNTERS, s['counter']), 'sound': key(VOLUMES, s['volume']),
-               'fps': key(CAPS, 30 if s['show'] == 30 else s['fps']), 'textures': list(TEXTURES)[s['look']]}
+               'rate': 'Original' if s['show'] == 30 or s['fps'] == 60 else 'Native' if s.get('native') else 'Interpolated',
+               'own': '30' if s['show'] == 30 else '60', 'fps': key(CAPS, s['fps']), 'textures': list(TEXTURES)[s['look']]}
         for k, value in new.items():
             if value:
                 self.vars[k].set(value)
-        self.vars['generate'].set(new['fps'] != '60')
         if s['full']:
             self.show_sizes()
         self.show_choices()
@@ -304,7 +333,7 @@ class App:
     def save(self):
         self.saved.update({k: v.get() for k, v in self.vars.items()})
         self.saved.update(self.games.settings())
-        for old in ('patcher', 'setup', 'rate'):              # settings of earlier versions
+        for old in ('patcher', 'setup', 'generate'):              # settings of earlier versions
             self.saved.pop(old, None)
         with open(SETTINGS, 'w') as f:
             json.dump(self.saved, f, indent=1)
@@ -348,8 +377,8 @@ class App:
             return
         self.save()
         now = self.settings_now()
-        env = {'PLAY': '1', 'SCALE': now['scale'], 'WINDOW': s['win'].replace(' ', ''), 'WIDE': now['wide'], 'AA': now['aa'], 'FPS': now['fps'],
-               'SHOW_FPS': now['show'], 'COUNTER': now['counter'], 'LOOK': now['look'], 'VOLUME': now['volume'], 'LOGOS': int(s['logos']), 'AUTOLOAD': 1,
+        env = {'PLAY': '1', 'SCALE': now['scale'], 'WINDOW': s['win'].replace(' ', ''), 'WIDE': now['wide'], 'AA': now['aa'], 'FPS': now['fps'], 'NATIVE': now['native'],
+               'RENDERER': RENDERERS[s['renderer']], 'SHOW_FPS': now['show'], 'COUNTER': now['counter'], 'LOOK': now['look'], 'VOLUME': now['volume'], 'LOGOS': int(s['logos']), 'AUTOLOAD': 1,
                'INTRO': int(self.games.vars['intro'].get() != 'none')}
         help_line = library.help_line()
         if help_line:
@@ -367,14 +396,18 @@ class App:
         if s['screen'].startswith('Full screen'):
             user32.SetProcessDPIAware()                     # real pixels, not scaled ones
             env['OUT'] = f'{user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}'
-        speaker = None
-        try:                                                 # also with the sound off: it can be switched on while playing
-            speaker = Speaker(mute=self.mute)
-            env['AUDIO'] = 1
-        except OSError as error:
-            self.say(f'No sound: {error}')
+        speaker, native = None, bool(gamesetup.compiler())
+        if native:                                           # the game plays its sound itself (plat_win.c), also when it is turned off: it can be switched on while playing
+            env['AUDIO'] = 2
+            if self.mute:
+                env['SILENT'] = 1
+        else:
+            try:
+                speaker = Speaker(mute=self.mute)
+                env['AUDIO'] = 1
+            except OSError as error:
+                self.say(f'No sound: {error}')
         self.speaker = speaker
-        native = bool(gamesetup.compiler())
         if native:
             env['MEMCARD'] = card
             os.makedirs(os.path.join(HERE, 'frames'), exist_ok=True)
@@ -394,7 +427,7 @@ class App:
         user32.AllowSetForegroundWindow(self.proc.pid)       # the game window may come to the front
         if speaker:
             threading.Thread(target=self.sound, args=(speaker, self.proc.stderr), daemon=True).start()
-        about = {'build': f"{self.games.vars['build'].get()} ({code})", **{k: s[k] for k in ('screen', 'res', 'win', 'aa', 'fps', 'generate', 'textures', 'sound')}}
+        about = {'build': f"{self.games.vars['build'].get()} ({code})", **{k: s[k] for k in ('screen', 'res', 'win', 'aa', 'rate', 'own', 'fps', 'renderer', 'textures', 'sound')}}
         self.reader = threading.Thread(target=self.read, args=(self.proc, about), daemon=True)
         self.reader.start()
         self.play['text'] = 'Stop'
@@ -420,12 +453,12 @@ class App:
                 frozen = True
             elif line.startswith('[host] going on'):
                 frozen = False
-            if line.startswith(('[host] window', '[host] frame', '[host] memory', '[host] not responding', '[host] going on', 'STOPPED')) or 'error' in line.lower():
+            if line.startswith(('[sound]', '[host] window', '[host] frame', '[host] memory', '[host] not responding', '[host] going on', 'STOPPED')) or 'error' in line.lower():
                 self.lines.put(line)
         code = proc.wait()
         if code or frozen:
             try:
-                self.lines.put(f'The game stopped unexpectedly. Details: crash_logs\\{crash_log(code, about, last)}')
+                self.lines.put(f'The game stopped unexpectedly. Details: {crash_log(code, about, last, self.saved.get("crash_folder", ""))}')
             except OSError as error:
                 self.lines.put(f'The crash log could not be written: {error}')
 
