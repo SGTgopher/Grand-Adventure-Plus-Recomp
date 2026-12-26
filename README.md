@@ -76,6 +76,21 @@ Everything is in this repository except the compiler and the patcher program, wh
 
 Please don't share the `installed`, `builds`, `frames` or `saves` folders: they hold game data made from your discs.
 
+## License
+
+The program code of Grand Adventure+ Recomp is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License, version 3](LICENSE), as published by the Free Software Foundation. Copyright (C) 2026 SGTgopher.
+
+It is distributed in the hope that it will be useful, but without any warranty; without even the implied warranty of merchantability or fitness for a particular purpose. See the license for details.
+
+**Not covered by this license:**
+
+- the artwork and icons (`gui_art.py`, `GA_Game.ico`, `GA_Recomp.ico`, `mac/GA_Game.icns`)
+- the Anime Colors file (`textures/anime_colors.bin`), based on work by Remote_Performer2021 and shared here with their permission
+- the Grand Adventure+ patcher in the release zip, which is a separate program
+- the game itself, and anything made from your discs. Please never share those.
+
+One Piece and its characters, names, music and artwork belong to their owners; this license gives no rights to them. Parts by others, and their licenses, are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 ## Legal
 
 Unofficial fan project, not affiliated with or endorsed by Bandai Namco, Shueisha, Toei Animation or Nintendo. One Piece and all related characters, names, music and artwork belong to their owners. The Anime Colors file holds only differences to the game's textures and is of no use without them. The release includes a small part of GCC (GPL 3; see `mingw64/NOTICE.txt`).
