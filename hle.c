@@ -98,6 +98,15 @@ void hle_fn_80252030(CPU* c) {
     if (step) real_step(c);
 }
 
+/* All the game's memory is given out here (size, heap, label): realdraw.c forgets what it knew about the place */
+void orig_fn_802BC2C4(CPU*);
+void real_new(uint32_t at, uint32_t size);
+void hle_fn_802BC2C4(CPU* c) {
+    uint32_t size = c->r[3];
+    orig_fn_802BC2C4(c);
+    if (c->r[3]) real_new(c->r[3], size);
+}
+
 /* GXSetProjection(matrix, type).  Grand Adventure+'s Widescreen setting (bits 3-4 of an options byte) means here "stretch 2D over the
    width"; it goes to the renderer in the stream, in a register the console does not have.  Some 2D is drawn with 3D cameras: the
    patcher's own list (its widescreen.py).  2 = this is one of them, 1 = stretch what is flat, 0 = no; 3 = not stretched, and the menu

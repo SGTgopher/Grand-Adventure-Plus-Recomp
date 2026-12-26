@@ -85,6 +85,14 @@ static int take_matrix(uint32_t w) {
     return 1;
 }
 
+/* The game was given a piece of memory (hle.c, 802BC2C4).  What the drawing read there as numbers belonged to something else: an effect that ended, say, and in
+   the same step a new one got its memory.  Its empty links (0) looked like numbers on their way from the old one's to 0; the drawing then went to "address" 1.0 */
+void real_new(uint32_t at, uint32_t size) {
+    if (!active || at < 0x80000020u || at >= 0x81800000u) return;
+    uint32_t from = (at & 0x1ffffff) / 4 - 8, to = ((at & 0x1ffffff) + size + 31) / 32 * 8 + 8;      /* with the heap's own 32 bytes on both sides */
+    memset(is_float + from, 0, (to < WORDS ? to : WORDS) - from);
+}
+
 /* what the step has changed; memory afterwards is remembered for the next one */
 static void look(void) {
     static uint16_t changed[WORDS / PAGE];
@@ -148,6 +156,27 @@ static void go_back(void) {                      /* as the step left it; but whe
     for (int i = nmat - 1; i >= 0; i--) for (int k = 0; k < 12; k++) if (now[mat[i].at + k] == put_mat[i][k]) now[mat[i].at + k] = mat[i].raw[k];
     for (int i = nnum - 1; i >= 0; i--) if (now[num[i].at] == put_num[i]) now[num[i].at] = num[i].b;
 }
+
+/* The game draws once a step, and some of its drawing spoils what it was given, because the next step works it out again.  The bars above the fighters do: 800AF88C
+   leaves "full" as the length of the health bar (+0x1730) when it has less than three layers, 800AF580 "full" or "empty" as that of the ultimate bar (+0x17A8).
+   A second picture of the same step showed that.  So these are put back after every picture, in every bar's object that is drawn (the list of 80258EE8). */
+#define BARS 0x800af9c4u                         /* draws a fighter's bars */
+static struct { uint32_t at, v; } bar[16];
+static int nbar;
+static void keep_bars(CPU* c) {
+    nbar = 0;
+    uint32_t list = r32(c, 0x80399568u);
+    if (list < 0x80000000u || list >= 0x81800000u) return;
+    int n = 0;
+    for (uint32_t e = r32(c, list + 4); e >= 0x80000000u && e < 0x817fff00u && n < 256 && nbar < 15; e = r32(c, e + 4), n++) {
+        if (r32(c, e + 16) != BARS) continue;
+        uint32_t task = r32(c, e + 8), hud = task >= 0x80000000u && task < 0x817fff00u && !r32(c, task + 16) ? r32(c, task + 20) : 0;
+        if (hud < 0x80000000u || hud >= 0x817fe000u) continue;
+        bar[nbar].at = hud + 0x1730, bar[nbar].v = r32(c, hud + 0x1730), nbar++;
+        bar[nbar].at = hud + 0x17a8, bar[nbar].v = r32(c, hud + 0x17a8), nbar++;
+    }
+}
+static void put_bars(CPU* c) { for (int i = 0; i < nbar; i++) w32(c, bar[i].at, bar[i].v); }
 
 /* the main loop's drawing (8007F360..8007F374) and the end of a picture (80259B88, without its waiting) */
 static void picture(CPU* c) {
@@ -219,6 +248,7 @@ void real_step(CPU* c) {
     t_look += now - t0;
     if (next_pic + step < from || next_pic > from + TICKS) next_pic = from;
     int here = 0;                                /* pictures of this step */
+    keep_bars(c);
     while (next_pic < from + TICKS) {
         if (here && real_clock(0) + cost > back + TICKS + 20000) { next_pic += step, left_out++; continue; }        /* no time: leave it out, the game must not run late */
         for (;;) {                               /* its time; but the next step must not wait for it */
@@ -238,6 +268,7 @@ void real_step(CPU* c) {
             picture(c);
             go_back();
         }
+        put_bars(c);
         real_drawing = 0;
         seen(0);
         t = real_clock(0) - t;

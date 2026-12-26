@@ -205,6 +205,10 @@ In-between pictures, both renderers: the moment a picture is for goes on by even
 - While a picture is drawn no other thread of the game runs, only the sound's interrupts (`guest_poll`).  What the drawing wrote itself is left alone.
 - A place that moved more than 2.5 or turned more than 120 degrees in a step is not moved in between; a camera that jumps shows the step itself.
 - The renderer is told by BP register EF = 5EA1 that the loop's own copy to the screen does not count.  (The game sets that register itself at the start: any value but 0 was wrong.)
+- A drawing may spoil what it was given, because the game draws only once a step: the lengths of the health and ultimate bars (HUD +0x1730, +0x17A8) read "full" or "empty" after it, and a second
+  picture of the same step showed that. They are put back after every picture (`keep_bars`, `put_bars`).
+- Memory changes hands: a new object can get, in the same step, the memory of one whose numbers were being moved, and its empty links (0) looked like numbers on their way to 0. So whenever
+  the game gives out a block (`802BC2C4`, hooked in hle.c) `real_new` forgets which places in it were numbers.
 - If there is no time for a picture it is left out, so that the game never runs late.
 Measured (i7-7700K, GTX 1080 Ti, 100 Hz): a picture takes 2.2 to 5 ms of the game's thread, `look` 0.3 ms; 75 and 100 held in fights of two minutes, also at 3440x1440 with 8x; 120 and 144 held
 as well when the test did not wait for the 100 Hz screen (141 to 144). On a screen slower than the cap the renderer waits for it, so the cap is held to the monitor's rate.
